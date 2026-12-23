@@ -11,6 +11,8 @@ import AppProvider from '~/contexts'
 import logger from '~/utils/logger'
 import installGlobalLogging from '~/utils/globalLogging'
 import Navigation from '~/components/Navigation'
+import { CodaProvider } from '~/contexts/coda'
+import CodaPicker from '~/components/CodaPicker'
 
 
 global.maxBitRate = 0
@@ -40,7 +42,12 @@ const App = () => {
 	return (
 		<AppProvider>
 			<SafeAreaProvider initialMetrics={initialWindowMetrics}>
-				{fontsLoaded || fontsError ? <Navigation /> : null}
+				{fontsLoaded || fontsError ? (
+					<CodaProvider>
+						<Navigation />
+						<CodaPicker />
+					</CodaProvider>
+				) : null}
 			</SafeAreaProvider>
 		</AppProvider>
 	)

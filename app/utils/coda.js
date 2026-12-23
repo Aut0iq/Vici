@@ -62,11 +62,35 @@ export const codaSearch = async (coda, query) => {
 	return { tracks: json?.tracks || [], albums: json?.albums || [] }
 }
 
-export const codaFind = async (coda, query) => {
-	const json = await codaSearch(coda, query)
+export const codaArtists = async (coda, query) => {
+	const json = await request(coda, `/api/search?q=${encodeURIComponent(query)}`)
+	return json?.artists || []
+}
+
+export const codaReleases = async (coda, artist) => {
+	const json = await request(coda, `/api/artist/${encodeURIComponent(artist.id)}/albums`)
+	const owned = new Set(json?.owned || [])
+	return (json?.albums || []).map(album => ({
+		...album, artist: artist.name, total: album.tracks, owned: owned.has(String(album.id)),
+		progress: json?.progress?.[album.id],
+	}))
+}
+
+export const codaStatus = (coda, revision) => request(coda, `/api/status?hrev=${revision}`)
+
+export const codaAlbum = async (coda, id) => {
+	const album = await request(coda, `/api/album/${encodeURIComponent(id)}?plan=1`)
+	const keys = album?.track_keys
+	const rows = album?.plan?.tracks
+	// Старый API игнорирует selection и скачивает весь альбом.
+	if (!Array.isArray(keys)) throw failure('outdated', 'Update Coda to 0.1.3 or later to choose songs')
+	if (!Array.isArray(rows) || keys.length !== rows.length || new Set(keys).size !== keys.length ||
+		keys.some((key) => typeof key !== 'string' || !key)) {
+		throw failure('invalid', 'Could not load the song list')
+	}
 	return {
-		tracks: json.tracks.filter((track) => !track.owned),
-		albums: json.albums.filter((album) => !album.owned),
+		...album,
+		tracks: rows.map((row, i) => ({ ...row, key: keys[i], disc: album.discs?.[i] || 1 })),
 	}
 }
 

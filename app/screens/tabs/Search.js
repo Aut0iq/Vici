@@ -19,6 +19,8 @@ import HistoryItem from '~/components/item/HistoryItem'
 import size from '~/styles/size'
 import SectionTitle from '~/components/SectionTitle'
 import CodaResults from '~/components/CodaResults'
+import { SelectionBar } from '~/components/CodaControls'
+import { useCoda } from '~/contexts/coda'
 import ScreenBackground from '~/components/ScreenBackground'
 
 const STATES = {
@@ -30,7 +32,7 @@ const STATES = {
 	NETWORK_ERROR: 'network_error',
 }
 
-const SearchResult = ({ state, query, results, history, setHistory, setQuery, addHistory, refresh }) => {
+const SearchResult = ({ state, query, results, history, setHistory, setQuery, addHistory }) => {
 	const { t } = useTranslation()
 	const theme = useTheme()
 	const navigation = useNavigation()
@@ -112,7 +114,6 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 					fontSize: size.text.large,
 					textAlign: 'center',
 				}}>{t('No results')}</Text>
-				<CodaResults query={query} onDownloaded={refresh} />
 			</>
 		)
 		else if (results) return (
@@ -153,7 +154,6 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 						}} />
 					</>
 				}
-				<CodaResults query={query} onDownloaded={refresh} />
 			</>)
 	} else if (state === STATES.API_ERROR) return (
 		<Text style={{
@@ -184,26 +184,45 @@ const Search = () => {
 	const [query, setQuery] = React.useState('')
 	const [results, setResults] = React.useState()
 	const [state, setState] = React.useState(STATES.INIT)
-	const timeout = React.useRef(null)
+	const loadedQuery = React.useRef(null)
+	const { revision } = useCoda()
 
 	React.useEffect(() => {
-		if (history.length) return
 		AsyncStorage.getItem('search.history')
 			.then((hist) => {
-				if (hist) setHistory(JSON.parse(hist))
+				if (hist) setHistory(previous => previous.length ? previous : JSON.parse(hist))
 			})
 	}, [])
 
 	React.useEffect(() => {
-		if (query.length === 0) {
-			setState(STATES.INIT)
-		} else if (query.length > 1) {
-			clearTimeout(timeout.current)
-			timeout.current = setTimeout(() => {
-				getSearch()
-			}, 500)
+		if (query.length < 2) {
+			loadedQuery.current = null
+			setState(query ? STATES.TYPING : STATES.INIT)
+			return
 		}
-	}, [query])
+		let closed = false
+		const refreshing = loadedQuery.current === query
+		if (!refreshing) {
+			loadedQuery.current = null
+			setState(STATES.TYPING)
+		}
+		const timer = setTimeout(() => {
+			if (!refreshing) setState(STATES.LOADING)
+			getApiNetworkFirst(config, 'search3', { query })
+				.then(json => {
+					if (closed) return
+					loadedQuery.current = query
+					setState(STATES.LOADED)
+					setResults(json?.searchResult3)
+				})
+				.catch(err => {
+					if (closed || refreshing) return
+					setState(err.isApiError ? STATES.API_ERROR : STATES.NETWORK_ERROR)
+					setResults(undefined)
+				})
+		}, refreshing ? 0 : 500)
+		return () => { closed = true; clearTimeout(timer) }
+	}, [config, query, revision])
 
 	const addHistory = async (query) => {
 		let hist = []
@@ -215,26 +234,6 @@ const Search = () => {
 		hist = [query, ...history]
 		setHistory(hist)
 		await AsyncStorage.setItem('search.history', JSON.stringify(hist))
-	}
-
-	const getSearch = () => {
-		setState(STATES.LOADING)
-		getApiNetworkFirst(config, 'search3', { query })
-			.then((json) => {
-				setState(STATES.LOADED)
-				setResults(json?.searchResult3 || undefined)
-			})
-			.catch((err) => {
-				if (err.isApiError) setState(STATES.API_ERROR)
-				else setState(STATES.NETWORK_ERROR)
-				setResults(undefined)
-			})
-	}
-
-	const refresh = () => {
-		getApiNetworkFirst(config, 'search3', { query })
-			.then((json) => setResults(json?.searchResult3 || undefined))
-			.catch(() => { })
 	}
 
 	return (
@@ -278,7 +277,8 @@ const Search = () => {
 				}
 				<Icon name="search" size={size.icon.tiny} color={theme.secondaryText} style={{ position: 'absolute', left: 0, lineHeight: 20, paddingVertical: 11.5, paddingHorizontal: 12 }} />
 			</View>
-			<ScrollView showsVerticalScrollIndicator={false} vertical={true} style={{ flex: 1 }} contentContainerStyle={{ flexDirection: 'column', paddingBottom: insets.bottom + 180, gap: 10 }}>
+			<SelectionBar />
+			<ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} vertical={true} style={{ flex: 1 }} contentContainerStyle={{ flexDirection: 'column', paddingBottom: insets.bottom + 180, gap: 10 }}>
 				<SearchResult
 					state={state}
 					query={query}
@@ -287,8 +287,8 @@ const Search = () => {
 					setHistory={setHistory}
 					setQuery={setQuery}
 					addHistory={addHistory}
-					refresh={refresh}
 				/>
+				<CodaResults query={query} />
 			</ScrollView>
 		</View>
 		</ScreenBackground>

@@ -45,7 +45,7 @@
 
 Vici is listed in the official [Navidrome client apps catalog](https://www.navidrome.org/apps/).
 
-> **Pairs with [Coda](https://github.com/Aut0iq/Coda).** Vici plays your Navidrome library; **Coda** is a separate app that sets up your own server to fill it. Connect them in *Settings → Coda* on Android, and search in Vici will also show songs and albums that are not on your server yet, so you can add them with a tap. Vici works on its own too: without Coda nothing changes.
+> **Pairs with [Coda](https://github.com/Aut0iq/Coda).** Vici plays your Navidrome library; **Coda** is a separate app that sets up your own server to fill it. Connect them in *Settings → Coda* on Android. Tick songs or albums in search, or open an artist’s discography. Tap a release to choose tracks. The initial selection follows the server’s duplicate and live filters. You can combine selections across artists and send them to Coda together. Track selection requires Coda 0.1.3 or later. Vici works on its own too: without Coda nothing changes.
 
 ### Features
 
@@ -179,7 +179,7 @@ Vici is based on [Castafiore](https://github.com/sawyerf/Castafiore), whose sour
 
 Vici есть в официальном [каталоге клиентов Navidrome](https://www.navidrome.org/apps/).
 
-> **Работает в паре с [Coda](https://github.com/Aut0iq/Coda).** Vici играет вашу фонотеку Navidrome, а **Coda** — отдельное приложение, которое разворачивает ваш собственный сервер для её пополнения. Подключите их в разделе *Настройки → Coda* на Android, и поиск в Vici будет показывать ещё и песни с альбомами, которых на сервере пока нет, — их можно добавить одним нажатием. Vici работает и сам по себе: без Coda ничего не меняется.
+> **Работает в паре с [Coda](https://github.com/Aut0iq/Coda).** Vici играет вашу фонотеку Navidrome, а **Coda** — отдельное приложение, которое разворачивает ваш собственный сервер для её пополнения. Подключите их в разделе *Настройки → Coda* на Android. Отметьте песни и альбомы в поиске или откройте дискографию со страницы исполнителя. Нажмите на альбом, чтобы выбрать треки. Начальные отметки учитывают фильтры дублей и концертных версий. Можно собрать общий список у разных исполнителей и отправить его в Coda одной кнопкой. Для выбора треков нужен сервер Coda 0.1.3 или новее. Vici работает и сам по себе: без Coda ничего не меняется.
 
 ### Возможности
 

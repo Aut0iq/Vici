@@ -21,6 +21,7 @@ import IconButton from '~/components/button/IconButton'
 import SongsList from '~/components/lists/SongsList'
 import size from '~/styles/size'
 import PresHeader from '~/components/PresHeader'
+import { ArtistCoda } from '~/components/CodaControls'
 import OptionsArtist from '~/components/options/OptionsArtist'
 
 const Artist = ({ navigation, route: { params } }) => {
@@ -104,6 +105,7 @@ const Artist = ({ navigation, route: { params } }) => {
 						size={size.icon.medium}
 					/>
 				</PresHeader>
+				<ArtistCoda name={artist.name || params.name} />
 				{sortAlbum?.length ? (
 					<>
 						<Pressable onPress={() => navigation.navigate('ArtistAlbums', { albums: sortAlbum })} style={{

@@ -71,7 +71,7 @@ const Coda = () => {
 						</View>
 					</View>
 					<Text style={settingStyles.description(theme)}>
-						{t('Search shows songs and albums that are not on your server yet. Tap one to download it with Coda.')}
+						{t('Select songs and albums in search or open an artist discography. Tap an album to choose tracks.')}
 					</Text>
 					<ButtonText text={t('Disconnect')} onPress={disconnect} />
 				</>

@@ -1,285 +1,143 @@
 import React from 'react'
-import { View, ScrollView, Pressable, Alert, Platform, StyleSheet, ActivityIndicator } from 'react-native'
+import { View, ScrollView, Pressable, Alert, StyleSheet, ActivityIndicator } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
 import Text from '~/components/Text'
-import { useSettings } from '~/contexts/settings'
 import { useTheme } from '~/contexts/theme'
-import { codaEnqueue, codaFind, codaJob, isCodaJobFinished, isCodaReady } from '~/utils/coda'
-import { secondToTime } from '~/utils/player'
+import { useCoda, codaError } from '~/contexts/coda'
+import { codaAlbum, codaArtists, codaSearch } from '~/utils/coda'
+import { release, song } from '~/utils/codaSelection'
 import ImageError from '~/components/ImageError'
 import SectionTitle from '~/components/SectionTitle'
-import logger from '~/utils/logger'
-import mainStyles from '~/styles/main'
+import { Action, Check, PickRow, SelectReleases, jobLabel } from './CodaControls'
+import { secondToTime } from '~/utils/player'
 import size from '~/styles/size'
 
-const SEARCH_DELAY = 700
-const POLL_INTERVAL = 3000
-const REFRESH_DELAYS = [4000, 15000]
-
-const ERRORS = {
-	auth: 'The Coda token no longer works. Connect Coda again in the settings.',
-	locked: 'Too many attempts, try again in a few minutes',
-	network: 'Could not reach the Coda server',
-	outdated: 'Update the Coda server to search from vici',
-}
-
-const badgeText = (t, job) => {
-	if (!job) return t('Not downloaded')
-	if (job.status === 'queued') return t('In queue')
-	if (job.status === 'downloading') return job.total ? `${job.done || 0} / ${job.total}` : t('Downloading')
-	if (job.status === 'done') return t('Downloaded')
-	if (job.status === 'partial') return t('Partly downloaded')
-	return t('Failed')
-}
-
-const Badge = ({ job, style = null }) => {
-	const { t } = useTranslation()
+const AlbumCard = ({ album }) => {
 	const theme = useTheme()
-	const failed = job && isCodaJobFinished(job) && job.status !== 'done' && job.status !== 'partial'
-
+	const { t } = useTranslation()
+	const { list, busy, jobs, toggle, open, progress } = useCoda()
+	const entry = release(album)
+	const picked = list.get(entry.key)
+	const blocked = busy(entry.key) || !!progress
+	const count = picked?.target.selection?.length
+	const status = jobLabel(t, jobs[entry.key]) || (count ? `${t('Selected')}: ${count}` : album.owned ? t('Partly downloaded') : '')
 	return (
-		<View style={[styles.badge, style]}>
-			<Text numberOfLines={1} style={[styles.badgeText, { color: failed ? theme.secondaryText : theme.primaryTouch }]}>
-				{badgeText(t, job)}
-			</Text>
+		<View style={{ width: size.image.large }}>
+			<Pressable disabled={blocked} onPress={() => open('album', album)}>
+				<ImageError style={[styles.cover, { backgroundColor: theme.secondaryBack }]} source={{ uri: album.cover }} />
+				<Text numberOfLines={1} style={{ color: theme.primaryText, fontSize: 14 }}>{album.title}</Text>
+				<Text numberOfLines={1} style={{ color: theme.secondaryText, fontSize: 14 }}>{album.artist}</Text>
+			</Pressable>
+			<View style={[styles.check, { backgroundColor: theme.primaryBack }]}>
+				<Check label={album.title} disabled={blocked} checked={!!picked} onPress={() => toggle(entry)} />
+			</View>
+			{!!status && <Text numberOfLines={1} style={[styles.badge, { color: theme.primaryTouch, backgroundColor: theme.primaryBack }]}>
+				{status}
+			</Text>}
 		</View>
 	)
 }
 
-const CodaResults = ({ query, onDownloaded = () => { } }) => {
+const CodaResults = ({ query }) => {
 	const { t } = useTranslation()
 	const theme = useTheme()
-	const settings = useSettings()
-	const coda = settings.coda
-	const enabled = Platform.OS !== 'web' && isCodaReady(coda)
+	const { enabled, coda, revision, open, send, add, progress } = useCoda()
 	const [found, setFound] = React.useState(null)
-	const [state, setState] = React.useState('idle')
+	const [artists, setArtists] = React.useState([])
 	const [error, setError] = React.useState(null)
-	const [jobs, setJobs] = React.useState({})
-	const timers = React.useRef([])
-
-	React.useEffect(() => () => timers.current.forEach(clearTimeout), [])
+	const search = query.trim()
 
 	React.useEffect(() => {
-		if (!enabled || query.trim().length < 2) {
-			setFound(null)
-			setState('idle')
-			return
+		setArtists([])
+		setFound(null)
+	}, [enabled, search, coda])
+
+	React.useEffect(() => {
+		setError(null)
+		if (!enabled || search.length < 2) return
+		let closed = false
+		async function find() {
+			const results = await codaSearch(coda, search)
+			if (closed) return
+			const tracks = results.tracks.filter(track => !track.owned)
+			// /find помечает весь альбом даже при совпадении одной песни или названия.
+			const candidates = results.albums.filter(a => a.owned)
+			const visible = new Map(results.albums.filter(a => !a.owned).map(a => [a.id, a]))
+			const publish = checking => setFound({ checking, tracks, albums: results.albums.map(a => visible.get(a.id)).filter(Boolean) })
+			publish(!!candidates.length)
+			const check = async () => {
+				while (!closed && candidates.length) {
+					const album = candidates.shift()
+					try {
+						const { tracks, plan } = await codaAlbum(coda, album.id)
+						if (!plan.unknown && tracks.length && tracks.every(row => row.state === 'dupe')) continue
+						visible.set(album.id, { ...album, owned: !plan.unknown && tracks.some(row => row.state === 'dupe') })
+					} catch {
+						visible.set(album.id, { ...album, owned: false })
+					}
+					if (!closed) publish(true)
+				}
+			}
+			if (candidates.length) {
+				await Promise.all([check(), check()])
+				if (!closed) publish(false)
+			}
 		}
-		let cancelled = false
-		setState('loading')
 		const timer = setTimeout(() => {
-			codaFind(coda, query.trim())
-				.then((result) => {
-					if (cancelled) return
-					setFound(result)
-					setState('ready')
-				})
-				.catch((failure) => {
-					if (cancelled) return
-					logger.warn('Coda', `Search failed: ${failure.message}`)
-					setError(ERRORS[failure.code] || failure.message)
-					setState('error')
-				})
-		}, SEARCH_DELAY)
-		return () => {
-			cancelled = true
-			clearTimeout(timer)
-		}
-	}, [enabled, query, coda?.url, coda?.token])
+			codaArtists(coda, search).then(rows => { if (!closed) setArtists(rows) }).catch(() => {})
+			find().catch(failure => { if (!closed) setError(codaError(failure)) })
+		}, 700)
+		return () => { closed = true; clearTimeout(timer) }
+	}, [enabled, search, coda, revision])
 
-	React.useEffect(() => {
-		const active = Object.entries(jobs).filter(([, job]) => job.id && !isCodaJobFinished(job))
-		if (!active.length) return
-		const timer = setInterval(() => {
-			active.forEach(([key, job]) => {
-				codaJob(coda, job.id)
-					.then((fresh) => {
-						setJobs((current) => ({ ...current, [key]: { ...current[key], ...fresh } }))
-						if (isCodaJobFinished(fresh) && (fresh.status === 'done' || fresh.status === 'partial')) {
-							REFRESH_DELAYS.forEach((delay) => timers.current.push(setTimeout(onDownloaded, delay)))
-						}
-					})
-					.catch((failure) => logger.warn('Coda', `Job ${job.id}: ${failure.message}`))
-			})
-		}, POLL_INTERVAL)
-		return () => clearInterval(timer)
-	}, [jobs, coda?.url, coda?.token])
+	if (!enabled || search.length < 2) return null
+	const albums = found?.albums || []
+	const tracks = found?.tracks || []
+	if (found && !found.checking && !albums.length && !tracks.length && !artists.length) return null
 
-	const start = (keys, target) => {
-		const mark = (job) => setJobs((current) => keys.reduce((next, key) => ({ ...next, [key]: job }), { ...current }))
-		mark({ status: 'queued' })
-		codaEnqueue(coda, target)
-			.then((result) => mark({ id: result.job, status: 'queued' }))
-			.catch((failure) => {
-				logger.error('Coda', `Enqueue failed: ${failure.message}`)
-				mark({ status: 'error' })
-				Alert.alert('Coda', t(ERRORS[failure.code] || failure.message))
-			})
-	}
-
-	const isBusy = (key) => jobs[key] && !isCodaJobFinished(jobs[key])
-
-	const pressTrack = (track) => {
-		const trackKey = `track:${track.id}`
-		const albumKey = `album:${track.album_id}`
-		if (isBusy(trackKey)) return
+	const pressTrack = track => {
+		const entry = song(track)
 		Alert.alert(track.title, [track.artist, track.album].filter(Boolean).join(' · '), [
 			{ text: t('Cancel'), style: 'cancel' },
-			...(track.album_id ? [{ text: t('Whole album'), onPress: () => start([trackKey, albumKey], { album_id: track.album_id }) }] : []),
-			{ text: t('Only this song'), onPress: () => start([trackKey], { track_id: track.id }) },
+			...(track.album_id ? [{ text: t('Choose album tracks'), onPress: () => open('album', {
+				id: track.album_id, title: track.album, cover: track.cover, artist: track.artist,
+			}) }] : []),
+			{ text: t('Only this song'), onPress: () => send([entry]) },
 		])
 	}
 
-	const pressAlbum = (album) => {
-		const key = `album:${album.id}`
-		if (isBusy(key)) return
-		Alert.alert(album.title, [album.artist, album.total ? `${t('Songs')}: ${album.total}` : null].filter(Boolean).join(' · '), [
-			{ text: t('Cancel'), style: 'cancel' },
-			{ text: t('Download'), onPress: () => start([key], { album_id: album.id }) },
-		])
-	}
-
-	if (!enabled || state === 'idle') return null
-
-	if (state === 'loading') return (
-		<View style={styles.note}>
-			<ActivityIndicator size="small" color={theme.primaryTouch} />
-			<Text style={styles.noteText(theme)}>{t('Searching in Coda…')}</Text>
-		</View>
-	)
-
-	if (state === 'error') return (
-		<View style={styles.note}>
-			<Text style={styles.noteText(theme)}>{`Coda: ${t(error)}`}</Text>
-		</View>
-	)
-
-	if (!found?.albums.length && !found?.tracks.length) return null
-
-	return (
-		<>
-			<SectionTitle title={t('Not on the server yet')} />
-			<Text style={styles.hint(theme)}>{t('Tap to download with Coda')}</Text>
-			{found.albums.length ? (
-				<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.albums}>
-					{found.albums.map((album) => (
-						<Pressable
-							key={album.id}
-							style={({ pressed }) => ([mainStyles.opacity({ pressed }), styles.album])}
-							onPress={() => pressAlbum(album)}
-						>
-							<View>
-								<ImageError
-									style={[styles.albumCover, { backgroundColor: theme.secondaryBack }]}
-									source={{ uri: album.cover }}
-								/>
-								<Badge job={jobs[`album:${album.id}`]} style={styles.coverBadge} />
-							</View>
-							<Text numberOfLines={1} style={styles.albumTitle(theme)}>{album.title}</Text>
-							<Text numberOfLines={1} style={styles.albumArtist(theme)}>{album.artist || '-'}</Text>
-						</Pressable>
-					))}
-				</ScrollView>
-			) : null}
-			{found.tracks.map((track) => (
-				<Pressable
-					key={track.id}
-					style={({ pressed }) => ([mainStyles.opacity({ pressed }), styles.track])}
-					onPress={() => pressTrack(track)}
-				>
-					<ImageError
-						style={[styles.trackCover, { backgroundColor: theme.secondaryBack }]}
-						source={{ uri: track.cover }}
-					/>
-					<View style={{ flex: 1 }}>
-						<Text numberOfLines={1} style={{ color: theme.primaryText, fontSize: size.text.medium }}>{track.title}</Text>
-						<Text numberOfLines={1} style={{ color: theme.secondaryText, fontSize: size.text.small }}>{track.artist}</Text>
-					</View>
-					<View style={{ alignItems: 'flex-end', gap: 4 }}>
-						<Badge job={jobs[`track:${track.id}`]} />
-						<Text style={{ color: theme.secondaryText, fontSize: 12 }}>{secondToTime(track.duration)}</Text>
-					</View>
-				</Pressable>
-			))}
-		</>
-	)
+	return <>
+		<SectionTitle title={t('Not on the server yet')} />
+		{!!artists.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
+			{artists.map(artist => <Action key={artist.id} icon="music"
+				label={`${artist.name} · ${t('Discography')}`} onPress={() => open('artist', artist)} />)}
+		</ScrollView>}
+		{error ? <Text style={{ color: theme.secondaryText, marginHorizontal: 20 }}>{`Coda: ${t(error)}`}</Text>
+			: (!found || found.checking) && <View style={styles.actions}>
+				<ActivityIndicator color={theme.primaryTouch} />
+				<Text style={{ color: theme.secondaryText }}>{t('Searching in Coda…')}</Text>
+			</View>}
+		{!!(albums.length || tracks.length) && <View style={styles.actions}>
+			{!!albums.length && !found.checking && <SelectReleases albums={albums} />}
+			{!!tracks.length && <Action label={t('Select songs')} disabled={!!progress} onPress={() => add(tracks.map(song))} />}
+		</View>}
+		{!!albums.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
+			{albums.map(album => <AlbumCard key={album.id} album={album} />)}
+		</ScrollView>}
+		{tracks.map(track => <PickRow key={track.id} entry={song(track)}
+			details={[track.artist, secondToTime(track.duration)].filter(Boolean).join(' · ')}
+			onPress={() => pressTrack(track)} />)}
+	</>
 }
 
 const styles = StyleSheet.create({
-	note: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		gap: 10,
-		marginHorizontal: 20,
-		marginVertical: 10,
-	},
-	noteText: (theme) => ({
-		flex: 1,
-		color: theme.secondaryText,
-		fontSize: size.text.small,
-	}),
-	hint: (theme) => ({
-		marginHorizontal: 20,
-		marginTop: -6,
-		color: theme.secondaryText,
-		fontSize: size.text.small,
-	}),
-	albums: {
-		paddingHorizontal: 20,
-		gap: 10,
-	},
-	album: {
-		width: size.image.large,
-		alignItems: 'center',
-	},
-	albumCover: {
-		width: size.image.large,
-		height: size.image.large,
-		marginBottom: 6,
-		borderRadius: 18,
-		overflow: 'hidden',
-	},
-	albumTitle: (theme) => ({
-		color: theme.primaryText,
-		fontSize: size.text.small,
-		width: size.image.large,
-		marginVertical: 3,
-	}),
-	albumArtist: (theme) => ({
-		color: theme.secondaryText,
-		fontSize: size.text.small,
-		width: size.image.large,
-	}),
-	track: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		gap: 10,
-		marginHorizontal: 20,
-	},
-	trackCover: {
-		width: size.image.small,
-		height: size.image.small,
-		borderRadius: 8,
-		overflow: 'hidden',
-	},
-	badge: {
-		paddingHorizontal: 7,
-		paddingVertical: 2,
-		borderRadius: 9,
-		backgroundColor: 'rgba(0,0,0,0.68)',
-	},
-	badgeText: {
-		fontSize: 10,
-		fontWeight: 'bold',
-	},
-	coverBadge: {
-		position: 'absolute',
-		top: 6,
-		right: 6,
-		maxWidth: size.image.large - 12,
-	},
+	strip: { paddingHorizontal: 20, gap: 10 },
+	actions: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, gap: 8, flexWrap: 'wrap' },
+	cover: { width: size.image.large, height: size.image.large, marginBottom: 6, borderRadius: 18 },
+	check: { position: 'absolute', top: 5, right: 5, borderRadius: 14, opacity: .94 },
+	badge: { position: 'absolute', bottom: 52, left: 6, maxWidth: size.image.large - 12,
+		paddingHorizontal: 7, paddingVertical: 3, borderRadius: 9, fontSize: 11 },
 })
 
 export default CodaResults

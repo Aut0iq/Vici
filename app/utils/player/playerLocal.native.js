@@ -4,7 +4,7 @@ import * as FileSystem from 'expo-file-system'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { urlCover, urlStream } from '~/utils/url'
-import { isSongCached, getPathSong, getTempPath, storeSong } from '~/utils/cache'
+import { getPathSong, getTempPath, playablePath, storeSong } from '~/utils/cache'
 import MyState from '~/utils/playerState'
 import logger from '~/utils/logger'
 import reportState from '~/utils/reportState'
@@ -101,18 +101,21 @@ const useEvent = (song, songDispatch, _nextSong) => {
 }
 
 const reload = async () => {
-	await TrackPlayer.retry()
+	if (!await recoverLocalTrack()) await TrackPlayer.retry()
 }
 
 const pauseSong = async () => {
+	wantsPlayback = false
 	await TrackPlayer.pause()
 }
 
 const resumeSong = async () => {
+	wantsPlayback = true
 	await TrackPlayer.play()
 }
 
 const stopSong = async () => {
+	loadToken++
 	await TrackPlayer.stop()
 }
 
@@ -134,10 +137,9 @@ const returnFail = async (partUri, urlStream, id) => {
 
 const downloadSong = async (urlStream, id) => {
 	if (global.songsDownloading.indexOf(id) >= 0) return urlStream
-	if (await isSongCached(null, id, global.streamFormat, global.maxBitRate)) {
-		return getPathSong(id, global.streamFormat)
-	}
-	if (global.offlineMode) return urlStream
+	const local = await playablePath(id, global.streamFormat)
+	if (local) return local
+	if (global.offlineMode || global.songsDownloading.includes(id)) return urlStream
 	const partUri = getTempPath(id, global.streamFormat)
 	global.songsDownloading.push(id)
 
@@ -180,12 +182,13 @@ const downloadNextSong = async (queue, currentIndex) => {
 }
 
 const convertToTrack = async (track, config) => {
+	const local = await playablePath(track.id, global.streamFormat)
+	const offline = global.offlineMode || config.offline
 	return {
 		...track,
 		id: track.id,
-		url: (await isSongCached(null, track.id, global.streamFormat, global.maxBitRate)) ?
-			getPathSong(track.id, global.streamFormat) :
-			urlStream(config, track.id, global.streamFormat, global.maxBitRate),
+		url: local || (offline ? getPathSong(track.id, global.streamFormat)
+			: urlStream(config, track.id, global.streamFormat, global.maxBitRate)),
 		artwork: urlCover(config, track),
 		artist: track.artist,
 		title: track.title,
@@ -201,14 +204,43 @@ const convertToTrack = async (track, config) => {
 }
 
 let loadToken = 0
+let localTrack = null
+let wantsPlayback = false
+
+// A card can disappear after the file check. Replace only this load, once.
+export const recoverLocalTrack = async () => {
+	const current = localTrack
+	if (!current || !isConnected || global.offlineMode || current.token !== loadToken) return false
+	const { track, config, token } = current
+	const active = await TrackPlayer.getActiveTrack()
+	if (active?.id !== track.id || active.url !== track.url) return false
+	const { position } = await TrackPlayer.getProgress().catch(() => ({ position: 0 }))
+	if (current !== localTrack || token !== loadToken || global.offlineMode || !isConnected) return false
+	localTrack = null
+	logger.warn('Playback', 'Local audio is unreadable, switching to the server')
+	await TrackPlayer.load({ ...track, url: urlStream(config, track.id, global.streamFormat, global.maxBitRate) })
+	if (token === loadToken && position > 0) await TrackPlayer.seekTo(position)
+	if (token === loadToken && wantsPlayback && !global.offlineMode && isConnected) await TrackPlayer.play()
+	return true
+}
+
 const loadSong = async (config, queue, index, position = 0) => {
 	const token = ++loadToken
+	wantsPlayback = true
 	const track = await convertToTrack(queue[index], config)
 	if (token !== loadToken) return
+	localTrack = /^(content|file):\/\//.test(track.url) && !track.isLiveStream &&
+		/^[a-zA-Z0-9-]+$/.test(track.id) && config.url && config.query && !config.offline
+		? { track, config, token } : null
+	if (!track.url) {
+		await TrackPlayer.stop()
+		if (token === loadToken) global.songDispatch?.({ type: 'setState', state: MyState.Error })
+		return
+	}
 	await TrackPlayer.load(track)
 	if (token !== loadToken) return
 	if (position > 0) await TrackPlayer.seekTo(position)
-	await TrackPlayer.play()
+	if (token === loadToken && wantsPlayback) await TrackPlayer.play()
 }
 
 const setPosition = async (position) => {
@@ -239,6 +271,8 @@ const isVolumeSupported = () => {
 }
 
 const resetAudio = (songDispatch) => {
+	loadToken++
+	localTrack = null
 	songDispatch({ type: 'reset' })
 	TrackPlayer.reset()
 }

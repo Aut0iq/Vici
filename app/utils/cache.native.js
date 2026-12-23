@@ -89,7 +89,18 @@ const pruneDownloads = async () => {
 	if (!entries.length) return
 	const states = await checkUris(entries.map(([, item]) => item.uri)).catch(() => null)
 	if (!states) return
-	const missing = entries.filter((_, index) => states[index] === 'no')
+	// Android reports missing files for a detached SD card too. Only prune
+	// documents whose containing tree is still accessible.
+	const candidates = entries.filter((_, index) => states[index] === 'no')
+	const rootOf = uri => uri.match(/^(content:\/\/[^/]+\/tree\/([^/]+))\/document\//)
+		?.slice(1).join('/document/')
+	const roots = [...new Set(candidates.map(([, item]) => rootOf(item.uri)).filter(Boolean))]
+	const checks = roots.length ? await checkUris(roots).catch(() => []) : []
+	const available = new Set(roots.filter((_, i) => checks[i] === 'yes'))
+	const missing = candidates.filter(([, item]) => {
+		const root = rootOf(item.uri)
+		return !root || available.has(root)
+	})
 	const unknown = states.filter((state) => state === 'unknown').length
 	if (unknown) logger.warn('Downloads', `Could not check ${unknown} downloaded files, keeping them`)
 	if (!missing.length) return
@@ -213,6 +224,23 @@ export const getPathSong = (songId, streamFormat) => {
 	}
 	if (downloads[songId]) return downloads[songId].uri
 	return folder.dirUri ? null : `${getPathDir()}${name}`
+}
+
+// Probe just the current track. A cache entry can outlive a removable volume.
+export const playablePath = async (id, format) => {
+	const cached = isInCache(id, format) && getPathSong(id, format)
+	const downloaded = getDownloadUri(id)
+	for (const uri of new Set([cached, downloaded])) {
+		if (!uri) continue
+		if (uri.startsWith('content://')) {
+			const [state] = await checkUris([uri]).catch(() => ['unknown'])
+			if (state === 'yes' || (state === 'unknown' && global.offlineMode)) return uri
+		} else {
+			const info = await FileSystem.getInfoAsync(uri).catch(() => null)
+			if (info?.exists && info.size !== 0) return uri
+		}
+	}
+	return null
 }
 
 export const getTempPath = (songId, streamFormat) => {

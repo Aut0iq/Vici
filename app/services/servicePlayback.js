@@ -2,6 +2,7 @@ import TrackPlayer, { Event, State } from "react-native-track-player"
 
 import Player from "~/utils/player"
 import { downloadNextSong } from "~/utils/player"
+import { recoverLocalTrack } from "~/utils/player/playerLocal"
 import { songReducer } from "~/contexts/song"
 import logger from "~/utils/logger"
 import { onTrackStart, onPlayingChange, onTrackEnd } from "~/services/scrobbler"
@@ -127,5 +128,6 @@ module.exports = async () => {
 	on(Event.PlaybackProgressUpdated, ({ position }) => savePosition(global.song?.songInfo?.id, position))
 	on(Event.PlaybackError, (error) => {
 		logger.error('PlaybackError', error.code, error.message)
+		recoverLocalTrack().catch(failure => logger.error('Playback', failure.message))
 	})
 }

@@ -67,15 +67,6 @@ const ArtistExplorer = () => {
 
 	return (
 		<>
-			<SideBarLetter
-				alpha={alpha}
-				onPress={(letter) => {
-					const index = artists.findIndex(item => typeof item === 'string' && item.startsWith(letter))
-					if (index !== -1) {
-						refScroll.current.scrollToIndex({ index, animated: false })
-					}
-				}}
-			/>
 			<LegendList
 				ref={refScroll}
 				data={artists}
@@ -93,6 +84,15 @@ const ArtistExplorer = () => {
 					/>
 				}
 				renderItem={renderItem}
+			/>
+			<SideBarLetter
+				alpha={alpha}
+				onPress={(letter) => {
+					const index = artists.findIndex(item => typeof item === 'string' && item.startsWith(letter))
+					if (index !== -1) {
+						refScroll.current.scrollToIndex({ index, animated: false })
+					}
+				}}
 			/>
 		</>
 	)

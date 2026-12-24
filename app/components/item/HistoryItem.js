@@ -31,6 +31,8 @@ const HistoryItem = ({ itemHist, index, setQuery, delItemHistory }) => {
 			navigation.navigate('Album', itemHist)
 		} else if (itemHist.mediaType === 'artist') {
 			navigation.navigate('Artist', itemHist)
+		} else if (itemHist.mediaType === 'playlist') {
+			navigation.navigate('Playlist', { playlist: itemHist })
 		} else {
 			delItemHistory(index)
 		}
@@ -58,7 +60,10 @@ const HistoryItem = ({ itemHist, index, setQuery, delItemHistory }) => {
 						/>
 						<View style={{ flex: 1, flexDirection: 'column' }}>
 							<Text numberOfLines={1} style={[mainStyles.smallText(theme.primaryText), { marginBottom: 2 }]}>{itemHist.name || itemHist.title}</Text>
-							<Text numberOfLines={1} style={mainStyles.smallText(theme.secondaryText)}>{t(itemHist.mediaType)} · {itemHist.artist}</Text>
+							<Text numberOfLines={1} style={mainStyles.smallText(theme.secondaryText)}>
+								{itemHist.mediaType === 'playlist' ? `${t('Playlist')} · ${itemHist.songCount} ${t('songs')}`
+									: [t(itemHist.mediaType), itemHist.artist].filter(Boolean).join(' · ')}
+							</Text>
 						</View>
 					</>
 				) : (

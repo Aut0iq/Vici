@@ -4,7 +4,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import Home from '~/screens/tabs/Home'
 import Playlists from '~/screens/tabs/Playlists'
 import Mixes from '~/screens/tabs/Mixes'
-import Search from '~/screens/tabs/Search'
+import Search, { PlaylistMatches } from '~/screens/tabs/Search'
 import Settings from '~/screens/tabs/Settings'
 
 import Album from '~/screens/Pres/Album'
@@ -76,6 +76,7 @@ const bg = Object.fromEntries(Object.entries({
 	LogsSettings,
 	PlayerSettings,
 	Playlist,
+	PlaylistMatches,
 	PlaylistsSettings,
 	SearchMore,
 	SharesSettings,
@@ -148,6 +149,9 @@ export const SearchStack = () => {
 			}}
 		>
 			<Stack.Screen name="Search" component={tab.Search} />
+			<Stack.Screen name="PlaylistMatches" component={bg.PlaylistMatches} />
+			<Stack.Screen name="Playlist" component={bg.Playlist} />
+			<Stack.Screen name="EditPlaylist" component={bg.EditPlaylist} />
 			<Stack.Screen name="SearchMore" component={bg.SearchMore} />
 			<Stack.Screen name="AlbumExplorer" component={bg.AlbumExplorer} />
 			<Stack.Screen name="ArtistExplorer" component={bg.ArtistExplorer} />

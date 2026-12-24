@@ -1,7 +1,6 @@
 import React from 'react'
-import { ScrollView, View, StyleSheet, Pressable } from 'react-native'
+import { View, StyleSheet, Pressable } from 'react-native'
 import Text, { TextInput } from '~/components/Text'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTranslation } from 'react-i18next'
 import Icon from 'react-native-vector-icons/FontAwesome'
 
@@ -20,7 +19,6 @@ import ScreenBackground from '~/components/ScreenBackground'
 const Playlists = ({ navigation }) => {
 	const { t } = useTranslation()
 	const config = useConfig()
-	const insets = useSafeAreaInsets()
 	const settings = useSettings()
 	const theme = useTheme()
 	const [newPlaylist, setNewPlaylist] = React.useState(null)
@@ -29,38 +27,17 @@ const Playlists = ({ navigation }) => {
 		setData(json?.starred2?.song)
 	}, [])
 
-	const [playlists, refreshPlaylists, setPlaylists] = useCachedAndApi([], 'getPlaylists', null, (json, setData) => {
-		setData([...(json?.playlists?.playlist || [])].sort(sortPlaylist))
+	const [playlists, refreshPlaylists] = useCachedAndApi([], 'getPlaylists', null, (json, setData) => {
+		setData(json?.playlists?.playlist || [])
 	}, [])
 
-	React.useEffect(() => {
-		setPlaylists([...playlists].sort(sortPlaylist))
-	}, [settings.orderPlaylist])
+	const [alphabetical, setAlphabetical] = React.useState(false)
+	const order = alphabetical ? 'title' : settings.orderPlaylist
 
 	const onRefresh = (rotate) => {
 		rotate()
 		refreshFavorited()
 		refreshPlaylists()
-	}
-
-	const isPin = (item) => {
-		return item.comment?.includes(`#${config.username}-pin`)
-	}
-
-	const sortPlaylist = (a, b) => {
-		if (isPin(a) && !isPin(b)) {
-			return -1
-		} else if (!isPin(a) && isPin(b)) {
-			return 1
-		} else if (settings.orderPlaylist === 'title') {
-			return a.name.localeCompare(b.name)
-		} else if (settings.orderPlaylist === 'changed') {
-			return b.changed.localeCompare(a.changed)
-		} else if (settings.orderPlaylist === 'newest') {
-			return b.created.localeCompare(a.created)
-		} else if (settings.orderPlaylist === 'oldest') {
-			return a.created.localeCompare(b.created)
-		}
 	}
 
 	const addPlaylist = () => {
@@ -72,22 +49,17 @@ const Playlists = ({ navigation }) => {
 			})
 	}
 
-	return (
-		<ScreenBackground>
-		<ScrollView showsVerticalScrollIndicator={false}
-			vertical={true}
-			style={{ flex: 1 }}
-			contentContainerStyle={mainStyles.contentMainContainer(insets)}
-		>
+	const header = (
+		<View style={{ paddingRight: order === 'title' && playlists.length ? 18 : 0 }}>
 			<View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginEnd: 20, marginTop: 30, marginBottom: 20 }}>
-				<Text style={[mainStyles.mainTitle(theme), { marginBottom: 0, marginTop: 0 }]}>{t('Your Playlists')}</Text>
+				<Text style={[mainStyles.mainTitle(theme), { flexShrink: 1, marginBottom: 0, marginTop: 0 }]}>{t('Your Playlists')}</Text>
 				<RotateIconButton
-						icon="refresh"
-						size={size.icon.large}
-						color={theme.primaryText}
-						style={{ paddingHorizontal: 10 }}
-						onPress={onRefresh}
-					/>
+					icon="refresh"
+					size={size.icon.large}
+					color={theme.primaryText}
+					style={{ paddingHorizontal: 10 }}
+					onPress={onRefresh}
+				/>
 			</View>
 			<Pressable
 				style={({ pressed }) => ([mainStyles.opacity({ pressed }), styles.subTitleParent, { marginTop: 0 }])}
@@ -132,6 +104,14 @@ const Playlists = ({ navigation }) => {
 						<>
 							<Icon name="list-ul" size={size.icon.small} color={theme.primaryTouch} style={{ marginEnd: 10 }} />
 							<Text style={[mainStyles.subTitle(theme), { flex: 1 }]}>{t('Playlists')}</Text>
+							{settings.orderPlaylist !== 'title' && (
+								<Pressable accessibilityRole="button" accessibilityLabel={t('settings.playlists.Title')}
+									accessibilityState={{ selected: alphabetical }}
+									style={{ padding: 10 }} onPress={() => setAlphabetical(value => !value)}>
+									<Icon name="sort-alpha-asc" size={size.icon.tiny}
+										color={alphabetical ? theme.primaryTouch : theme.secondaryText} />
+								</Pressable>
+							)}
 							<IconButton
 								icon="plus"
 								size={size.icon.tiny}
@@ -141,8 +121,12 @@ const Playlists = ({ navigation }) => {
 						</>
 				}
 			</View>
-			<VerticalPlaylist playlists={playlists} onRefresh={refreshPlaylists} />
-		</ScrollView>
+		</View>
+	)
+
+	return (
+		<ScreenBackground>
+			<VerticalPlaylist playlists={playlists} order={order} header={header} onRefresh={refreshPlaylists} />
 		</ScreenBackground>
 	)
 }

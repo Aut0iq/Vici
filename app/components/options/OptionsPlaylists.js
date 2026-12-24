@@ -24,6 +24,7 @@ const OptionsPlaylists = ({ playlists, indexOption, setIndexOption, deletePlayli
 			.then(() => {
 				refOption.current.close()
 				setDeletePlaylists([...deletePlaylists, id])
+				onRefresh()
 			})
 			.catch(() => { })
 	}

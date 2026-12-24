@@ -1,5 +1,5 @@
 import React from 'react'
-import { View, StyleSheet, Pressable, Platform } from 'react-native'
+import { View, StyleSheet, Pressable } from 'react-native'
 import Text from '~/components/Text'
 import { useTranslation } from 'react-i18next'
 import { useNavigation } from '@react-navigation/native'
@@ -13,7 +13,7 @@ import ImageError from '~/components/ImageError'
 import mainStyles from '~/styles/main'
 import size from '~/styles/size'
 
-const PlaylistItem = ({ playlist, index, setIndexOption }) => {
+const PlaylistItem = ({ playlist, index, setIndexOption, onPress }) => {
 	const { t } = useTranslation()
 	const config = useConfig()
 	const theme = useTheme()
@@ -27,13 +27,16 @@ const PlaylistItem = ({ playlist, index, setIndexOption }) => {
 			key={playlist.id}
 			onHoverIn={() => { settings.isDesktop && setIsHover(true) }}
 			onHoverOut={() => { settings.isDesktop && setIsHover(false) }}
-			onPress={() => navigation.navigate('Playlist', { playlist: playlist })}
+			onPress={() => {
+				onPress?.(playlist)
+				navigation.navigate('Playlist', { playlist })
+			}}
 			delayLongPress={200}
-			onLongPress={() => setIndexOption(index)}
-			onContextMenu={(ev) => {
+			onLongPress={setIndexOption && (() => setIndexOption(index))}
+			onContextMenu={setIndexOption && ((ev) => {
 				ev.preventDefault()
 				setIndexOption(index)
-			}}
+			})}
 		>
 			<ImageError
 				style={mainStyles.coverSmall(theme)}
@@ -41,7 +44,7 @@ const PlaylistItem = ({ playlist, index, setIndexOption }) => {
 			/>
 			<View style={{ flex: 1, flexDirection: 'column' }}>
 				<View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-					<Text numberOfLines={1} style={[mainStyles.mediumText(theme.primaryText), { flex: Platform.select({ web: undefined, default: 0 }) }]}>
+					<Text numberOfLines={1} style={[mainStyles.mediumText(theme.primaryText), { flexShrink: 1 }]}>
 						{playlist.name}
 					</Text>
 					{!playlist.public && <Icon name='lock' size={10} color={theme.secondaryText} style={{ marginTop: 3 }} />}

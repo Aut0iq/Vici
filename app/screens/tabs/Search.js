@@ -8,7 +8,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import Icon from 'react-native-vector-icons/FontAwesome'
 
 import { useConfig } from '~/contexts/config'
-import { getApiNetworkFirst } from '~/utils/api'
+import { getApiNetworkFirst, useCachedAndApi } from '~/utils/api'
+import { findPlaylists } from '~/utils/playlists'
+import PlaylistItem from '~/components/item/PlaylistItem'
+import VerticalPlaylist from '~/components/lists/VerticalPlaylist'
+import Header from '~/components/Header'
 import { useSettings } from '~/contexts/settings'
 import { useTheme } from '~/contexts/theme'
 import HorizontalAlbums from '~/components/lists/HorizontalAlbums'
@@ -32,7 +36,22 @@ const STATES = {
 	NETWORK_ERROR: 'network_error',
 }
 
-const SearchResult = ({ state, query, results, history, setHistory, setQuery, addHistory }) => {
+const usePlaylistMatches = query => {
+	const [playlists, refresh] = useCachedAndApi([], 'getPlaylists', null, (json, setData) => {
+		setData(json?.playlists?.playlist || [])
+	})
+	const matches = React.useMemo(() => findPlaylists(playlists, query), [playlists, query])
+	return [matches, refresh]
+}
+
+export const PlaylistMatches = ({ route }) => {
+	const { t } = useTranslation()
+	const [matches, refresh] = usePlaylistMatches(route.params.query)
+	return <VerticalPlaylist playlists={matches} onRefresh={refresh}
+		header={<Header title={`${t('Playlists')} · ${matches.length}`} marginBottom={8} />} />
+}
+
+const SearchResult = ({ state, query, results, history, setHistory, setQuery, addHistory, hasPlaylists }) => {
 	const { t } = useTranslation()
 	const theme = useTheme()
 	const navigation = useNavigation()
@@ -106,7 +125,7 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 		)
 	}
 	else if (state === STATES.LOADED) {
-		if (results && !results.artist && !results.album && !results.song) return (
+		if (!results?.artist?.length && !results?.album?.length && !results?.song?.length) return hasPlaylists ? null : (
 			<>
 				<Text style={{
 					margin: 20,
@@ -119,7 +138,7 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 		else if (results) return (
 			<>
 				{
-					results.artist &&
+					!!results.artist?.length &&
 					<>
 						<SectionTitle
 							title={t('Artists')}
@@ -130,7 +149,7 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 					</>
 				}
 				{
-					results.album &&
+					!!results.album?.length &&
 					<>
 						<SectionTitle
 							title={t('Albums')}
@@ -141,7 +160,7 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 					</>
 				}
 				{
-					results.song &&
+					!!results.song?.length &&
 					<>
 						<SectionTitle
 							title={t('Songs')}
@@ -176,12 +195,14 @@ const SearchResult = ({ state, query, results, history, setHistory, setQuery, ad
 
 const Search = () => {
 	const { t } = useTranslation()
+	const navigation = useNavigation()
 	const insets = useSafeAreaInsets()
 	const config = useConfig()
 	const settings = useSettings()
 	const theme = useTheme()
 	const [history, setHistory] = React.useState([])
 	const [query, setQuery] = React.useState('')
+	const [matches] = usePlaylistMatches(query)
 	const [results, setResults] = React.useState()
 	const [state, setState] = React.useState(STATES.INIT)
 	const loadedQuery = React.useRef(null)
@@ -231,7 +252,10 @@ const Search = () => {
 		} else if (typeof query === 'object') {
 			if (!query || history.includes(query)) return
 		} else return
-		hist = [query, ...history]
+		const previous = query.mediaType === 'playlist'
+			? history.filter(item => item.mediaType !== 'playlist' || item.id !== query.id)
+			: history
+		hist = [query, ...previous]
 		setHistory(hist)
 		await AsyncStorage.setItem('search.history', JSON.stringify(hist))
 	}
@@ -279,7 +303,18 @@ const Search = () => {
 			</View>
 			<SelectionBar />
 			<ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} vertical={true} style={{ flex: 1 }} contentContainerStyle={{ flexDirection: 'column', paddingBottom: insets.bottom + 180, gap: 10 }}>
+				{!!matches.length && <>
+					<SectionTitle title={`${t('Playlists')} · ${matches.length}`} button={matches.length > 3}
+						onPress={() => navigation.navigate('PlaylistMatches', { query })} />
+					<View style={mainStyles.stdVerticalMargin}>
+						{matches.slice(0, 3).map(playlist => (
+							<PlaylistItem key={playlist.id} playlist={playlist}
+								onPress={item => addHistory({ ...item, mediaType: 'playlist' })} />
+						))}
+					</View>
+				</>}
 				<SearchResult
+					hasPlaylists={matches.length > 0}
 					state={state}
 					query={query}
 					results={results}

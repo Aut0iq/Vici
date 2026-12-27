@@ -16,6 +16,7 @@ import {
 	isIgnoringBatteryOptimizations,
 	openBatteryOptimizationSettings,
 } from '~/../modules/audio-route'
+import { CROSSFADE_OPTIONS } from '~/utils/crossfade'
 import settingStyles from '~/styles/settings'
 
 const FORMATS = [
@@ -89,6 +90,20 @@ const PlayerSettings = () => {
 					/>
 				</View>
 				<Text style={settingStyles.description(theme)}>{t('settings.player.Play on connect Description')}</Text>
+
+				<Text style={settingStyles.titleContainer(theme)}>{t('settings.player.Crossfade')}</Text>
+				<View style={[settingStyles.optionsContainer(theme), { marginBottom: 5 }]}>
+					{CROSSFADE_OPTIONS.map(seconds => (
+						<SelectItem
+							key={seconds}
+							text={seconds ? t('settings.player.Seconds', { seconds }) : t('settings.player.Off')}
+							icon={seconds ? 'exchange' : 'ban'}
+							isSelect={settings.crossfadeSeconds === seconds}
+							onPress={() => setSettings({ ...settings, crossfadeSeconds: seconds })}
+						/>
+					))}
+				</View>
+				<Text style={settingStyles.description(theme)}>{t('settings.player.Crossfade Description')}</Text>
 
 				<Text style={settingStyles.titleContainer(theme)}>{t('settings.player.Stream format')}</Text>
 				<View style={[settingStyles.optionsContainer(theme), { marginBottom: 5 }]}>

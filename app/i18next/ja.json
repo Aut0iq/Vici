@@ -62,6 +62,10 @@
         "Reverse playlist tracks Description": "有効にすると、最近追加された曲が先に表示されます。"
       },
       "player": {
+        "Crossfade": "クロスフェード",
+        "Crossfade Description": "再生中の曲の音量を徐々に下げながら、次の曲の音量を上げます。",
+        "Off": "オフ",
+        "Seconds": "{{seconds}} 秒",
         "Stream format": "ストリーム形式",
         "Stream format Description": "再生するストリームの形式を指定します。",
         "Max bitrate": "最大ビットレート",

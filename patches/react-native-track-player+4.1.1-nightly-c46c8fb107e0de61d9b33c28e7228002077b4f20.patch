@@ -46,3 +46,548 @@ index b2409a0..732d4de 100644
              promise.reject(
                  "android_cannot_setup_player_in_background",
                  "On Android the app must be in the foreground when setting up the player."
+@@ -285,6 +291,20 @@
+     }
+
+     @ReactMethod
++    fun prepareCrossfade(data: ReadableMap?, seconds: Double, callback: Promise) {
++        scope.launch {
++            if (verifyServiceBoundOrReject(callback)) return@launch
++            try {
++                val track = data?.let { Arguments.toBundle(it) }?.let { bundleToTrack(it) }
++                musicService.prepareCrossfade(track, (seconds * 1000).toLong())
++                callback.resolve(null)
++            } catch (exception: Exception) {
++                rejectWithException(callback, exception)
++            }
++        }
++    }
++
++    @ReactMethod
+     fun load(data: ReadableMap?, callback: Promise) = scope.launch {
+         if (verifyServiceBoundOrReject(callback)) return@launch
+         if (data == null) {
+diff --git a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
+--- a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
++++ b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
+@@ -35,6 +35,7 @@
+ import com.facebook.react.modules.core.DeviceEventManagerModule
+ import com.google.android.exoplayer2.ui.R as ExoPlayerR
+ import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.drop
+ import kotlinx.coroutines.flow.flow
+ import java.util.concurrent.TimeUnit
+ import kotlin.system.exitProcess
+@@ -43,6 +44,16 @@
+ @MainThread
+ class MusicService : HeadlessJsTaskService() {
+     private lateinit var player: QueuedAudioPlayer
++    private lateinit var makePlayer: () -> QueuedAudioPlayer
++    private val transitions = MainScope()
++    private var preparation: Job? = null
++    private var standbyFocus: Job? = null
++    private var fade: Job? = null
++    private var standby: QueuedAudioPlayer? = null
++    private var outgoing: QueuedAudioPlayer? = null
++    private var spare: QueuedAudioPlayer? = null
++    private var masterVolume = 1f
++    private var mix = 1f
+     private val binder = MusicBinder()
+     private val scope = MainScope()
+     private var progressUpdateJob: Job? = null
+@@ -86,6 +97,7 @@
+         get() = player.playWhenReady
+         set(value) {
+             player.playWhenReady = value
++            outgoing?.playWhenReady = value
+         }
+
+     private var latestOptions: Bundle? = null
+@@ -156,6 +168,8 @@
+
+         val automaticallyUpdateNotificationMetadata = playerOptions?.getBoolean(AUTO_UPDATE_METADATA, true) ?: true
+
++        // Standby must not share the singleton disk cache released by destroy().
++        makePlayer = { QueuedAudioPlayer(this@MusicService, playerConfig, bufferConfig, null) }
+         player = QueuedAudioPlayer(this@MusicService, playerConfig, bufferConfig, cacheConfig)
+         player.automaticallyUpdateNotificationMetadata = automaticallyUpdateNotificationMetadata
+         observeEvents()
+@@ -300,8 +314,134 @@
+         player.add(items, atIndex)
+     }
+
++    private fun emitFocus(change: FocusChangeData) {
++        emit(MusicEvents.BUTTON_DUCK, Bundle().apply {
++            putBoolean(IS_FOCUS_LOSS_PERMANENT_KEY, change.isFocusLostPermanently)
++            putBoolean(IS_PAUSED_KEY, change.isPaused)
++        })
++    }
++
++    // Bound the number of ExoPlayers and Android media sessions to two.
++    private fun recycle(deck: QueuedAudioPlayer) {
++        deck.stop()
++        deck.clear()
++        spare = deck
++    }
++
++    private fun discardStandby() {
++        standbyFocus?.cancel()
++        standby?.let { recycle(it) }
++        standby = null
++    }
++
++    private fun finishFade() {
++        fade?.cancel()
++        fade = null
++        outgoing?.let { recycle(it) }
++        outgoing = null
++        mix = 1f
++        player.volume = masterVolume
++    }
++
++    private fun cancelTransition() {
++        preparation?.cancel()
++        preparation = null
++        discardStandby()
++        finishFade()
++    }
++
++    private fun applyMix() {
++        val angle = mix * Math.PI / 2
++        player.volume = masterVolume * kotlin.math.sin(angle).toFloat()
++        outgoing?.volume = masterVolume * kotlin.math.cos(angle).toFloat()
++    }
++
++    @MainThread
++    fun prepareCrossfade(track: Track?, durationMs: Long) {
++        preparation?.cancel()
++        discardStandby()
++        if (track == null || durationMs <= 0) return
++        preparation = transitions.launch {
++            while (isActive) {
++                if (player.playerState == AudioPlayerState.ERROR || player.playerState == AudioPlayerState.ENDED) {
++                    discardStandby()
++                    return@launch
++                }
++                if (!player.isPlaying || outgoing != null || player.duration <= 0) {
++                    delay(200)
++                    continue
++                }
++                val remaining = player.duration - player.position
++                val window = minOf(durationMs, player.duration / 2)
++                if (remaining > window + 3000) {
++                    if (standby != null) discardStandby()
++                    delay(minOf(500L, remaining - window - 3000))
++                    continue
++                }
++                if (remaining <= 0) return@launch
++                if (standby == null) {
++                    try {
++                        val next = spare ?: makePlayer()
++                        spare = null
++                        standby = next
++                        next.volume = 0f
++                        next.playWhenReady = false
++                        next.playerOptions.alwaysPauseOnInterruption = player.playerOptions.alwaysPauseOnInterruption
++                        next.automaticallyUpdateNotificationMetadata = player.automaticallyUpdateNotificationMetadata
++                        standbyFocus = transitions.launch {
++                            val events = next.event.onAudioFocusChanged
++                            events.drop(events.replayCache.size).collect { emitFocus(it) }
++                        }
++                        next.load(track.toAudioItem())
++                    } catch (error: Exception) {
++                        discardStandby()
++                        return@launch
++                    }
++                }
++                val next = standby ?: return@launch
++                if (next.playerState == AudioPlayerState.ERROR) {
++                    discardStandby()
++                    return@launch
++                }
++                val overlap = if (next.duration > 0) minOf(window, next.duration / 2) else window
++                if (remaining <= overlap && next.playerState == AudioPlayerState.READY) {
++                    beginFade(next, remaining)
++                    return@launch
++                }
++                delay((remaining - overlap).coerceIn(20L, 200L))
++            }
++        }
++    }
++
++    private fun beginFade(next: QueuedAudioPlayer, length: Long) {
++        val old = player
++        // Only the active deck forwards events, buttons and queue completion.
++        scope.coroutineContext.cancelChildren()
++        old.notificationManager.hideNotification()
++        standbyFocus?.cancel()
++        outgoing = old
++        standby = null
++        player = next
++        mix = 0f
++        observeEvents()
++        setupForegrounding()
++        latestOptions?.let { updateOptions(it) }
++        next.play()
++        fade = transitions.launch {
++            while (isActive && old.isPlaying && next.playWhenReady &&
++                next.playerState != AudioPlayerState.ERROR) {
++                mix = (1f - (old.duration - old.position).toFloat() / length).coerceIn(0f, 1f)
++                applyMix()
++                if (mix >= 1f) break
++                delay(20)
++            }
++            finishFade()
++        }
++    }
++
+     @MainThread
+     fun load(track: Track) {
++        cancelTransition()
+         player.load(track.toAudioItem())
+     }
+
+@@ -322,6 +462,7 @@
+
+     @MainThread
+     fun clear() {
++        cancelTransition()
+         player.clear()
+     }
+
+@@ -333,10 +474,14 @@
+     @MainThread
+     fun pause() {
+         player.pause()
++        finishFade()
+     }
+
+     @MainThread
+     fun stop() {
++        cancelTransition()
++        spare?.destroy()
++        spare = null
+         player.stop()
+     }
+
+@@ -367,11 +512,13 @@
+
+     @MainThread
+     fun seekTo(seconds: Float) {
++        finishFade()
+         player.seek((seconds * 1000).toLong(), TimeUnit.MILLISECONDS)
+     }
+
+     @MainThread
+     fun seekBy(offset: Float) {
++        finishFade()
+         player.seekBy((offset.toLong()), TimeUnit.SECONDS)
+     }
+
+@@ -400,11 +547,12 @@
+     }
+
+     @MainThread
+-    fun getVolume(): Float = player.volume
++    fun getVolume(): Float = masterVolume
+
+     @MainThread
+     fun setVolume(value: Float) {
+-        player.volume = value
++        masterVolume = value
++        applyMix()
+     }
+
+     @MainThread
+@@ -607,6 +755,7 @@
+                 emit(MusicEvents.PLAYBACK_STATE, getPlayerStateBundle(it))
+
+                 if (it == AudioPlayerState.ENDED && player.nextItem == null) {
++                    cancelTransition()
+                     emitQueueEndedEvent()
+                 }
+             }
+@@ -625,12 +774,12 @@
+         }
+
+         scope.launch {
+-            event.onAudioFocusChanged.collect {
+-                Bundle().apply {
+-                    putBoolean(IS_FOCUS_LOSS_PERMANENT_KEY, it.isFocusLostPermanently)
+-                    putBoolean(IS_PAUSED_KEY, it.isPaused)
+-                    emit(MusicEvents.BUTTON_DUCK, this)
+-                }
++            // Focus changes from the previous use of this deck are replayed by KotlinAudio.
++            val changes = event.onAudioFocusChanged
++            changes.drop(changes.replayCache.size).collect {
++                // KotlinAudio requests focus when the muted standby becomes ready.
++                if (standby?.playerState == AudioPlayerState.READY) return@collect
++                emitFocus(it)
+             }
+         }
+
+@@ -722,6 +871,7 @@
+
+         scope.launch {
+             event.playbackError.collect {
++                if (player.playbackError == null) return@collect
+                 emit(MusicEvents.PLAYBACK_ERROR, getPlaybackErrorBundle())
+             }
+         }
+@@ -799,7 +949,11 @@
+     @MainThread
+     override fun onDestroy() {
+         super.onDestroy()
++        scope.cancel()
++        transitions.cancel()
+         if (::player.isInitialized) {
++            cancelTransition()
++            spare?.destroy()
+             player.destroy()
+         }
+
+diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
+--- a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
++++ b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
+@@ -16,7 +16,13 @@
+     // MARK: - Attributes
+
+     private var hasInitialized = false
+-    private let player = QueuedAudioPlayer()
++    private var player = QueuedAudioPlayer()
++    private var standby: QueuedAudioPlayer?
++    private var outgoing: QueuedAudioPlayer?
++    private var preparation: Timer?
++    private var fade: Timer?
++    private var masterVolume: Float = 1
++    private var mix: Double = 1
+     private let audioSessionController = AudioSessionController.shared
+     private var shouldEmitProgressEvent: Bool = false
+     private var shouldResumePlaybackAfterInterruptionEnds: Bool = false
+@@ -34,6 +40,10 @@
+         EventEmitter.shared.register(eventEmitter: self)
+         audioSessionController.delegate = self
+         player.playWhenReady = false;
++        observePlayer()
++    }
++
++    private func observePlayer() {
+         player.event.receiveChapterMetadata.addListener(self, handleAudioPlayerChapterMetadataReceived)
+         player.event.receiveTimedMetadata.addListener(self, handleAudioPlayerTimedMetadataReceived)
+         player.event.receiveCommonMetadata.addListener(self, handleAudioPlayerCommonMetadataReceived)
+@@ -389,6 +399,122 @@
+         resolve(index)
+     }
+
++    private func cancelPreparation() {
++        preparation?.invalidate()
++        preparation = nil
++        standby?.stop()
++        standby = nil
++    }
++
++    private func finishFade() {
++        fade?.invalidate()
++        fade = nil
++        outgoing?.stop()
++        outgoing = nil
++        mix = 1
++        player.volume = masterVolume
++    }
++
++    private func applyMix() {
++        let angle = mix * Double.pi / 2
++        player.volume = masterVolume * Float(sin(angle))
++        outgoing?.volume = masterVolume * Float(cos(angle))
++    }
++
++    @objc(prepareCrossfade:seconds:resolver:rejecter:)
++    public func prepareCrossfade(trackDict: [String: Any]?, seconds: Double,
++                                 resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
++        if rejectWhenNotInitialized(reject: reject) { return }
++        cancelPreparation()
++        if let data = trackDict, let track = Track(dictionary: data), seconds > 0 {
++            scheduleTransition(track, seconds, after: 0)
++        }
++        resolve(NSNull())
++    }
++
++    private func scheduleTransition(_ track: Track, _ seconds: Double, after delay: Double) {
++        preparation = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
++            guard let self = self else { return }
++            let current = self.player
++            if current.playerState == .ended || current.playerState == .failed {
++                self.cancelPreparation()
++                return
++            }
++            let duration = current.duration
++            guard self.outgoing == nil, current.playerState == .playing,
++                  duration.isFinite, duration > 0 else {
++                self.scheduleTransition(track, seconds, after: 0.25)
++                return
++            }
++            let remaining = duration - current.currentTime
++            let window = min(seconds, duration / 2)
++            if remaining > window + 3 {
++                self.cancelPreparation()
++                self.scheduleTransition(track, seconds, after: min(1, remaining - window - 3))
++                return
++            }
++            if self.standby == nil {
++                let next = QueuedAudioPlayer(remoteCommandController: current.remoteCommandController)
++                next.automaticallyUpdateNowPlayingInfo = false
++                next.remoteCommands = current.remoteCommands
++                next.timeEventFrequency = current.timeEventFrequency
++                next.bufferDuration = current.bufferDuration
++                next.automaticallyWaitsToMinimizeStalling = current.automaticallyWaitsToMinimizeStalling
++                next.volume = 0
++                next.load(item: track, playWhenReady: false)
++                self.standby = next
++            }
++            guard let next = self.standby, next.playerState != .failed, remaining > 0 else {
++                self.cancelPreparation()
++                return
++            }
++            let overlap = next.duration > 0 ? min(window, next.duration / 2) : window
++            if remaining <= overlap && (next.playerState == .ready || next.bufferedPosition > 0) {
++                self.beginFade(next, length: remaining)
++            } else {
++                self.scheduleTransition(track, seconds, after: max(0.02, min(0.2, remaining - overlap)))
++            }
++        }
++    }
++
++    private func beginFade(_ next: QueuedAudioPlayer, length: Double) {
++        let old = player
++        old.event.receiveChapterMetadata.removeListener(self)
++        old.event.receiveTimedMetadata.removeListener(self)
++        old.event.receiveCommonMetadata.removeListener(self)
++        old.event.stateChange.removeListener(self)
++        old.event.fail.removeListener(self)
++        old.event.currentItem.removeListener(self)
++        old.event.secondElapse.removeListener(self)
++        old.event.playWhenReadyChange.removeListener(self)
++        next.automaticallyUpdateNowPlayingInfo = old.automaticallyUpdateNowPlayingInfo
++        old.automaticallyUpdateNowPlayingInfo = false
++        standby = nil
++        outgoing = old
++        player = next
++        mix = 0
++        observePlayer()
++        if next.automaticallyUpdateNowPlayingInfo { next.loadNowPlayingMetaValues() }
++        handleAudioPlayerCurrentItemChange(item: next.currentItem, index: next.currentIndex,
++                                           lastItem: old.currentItem, lastIndex: old.currentIndex,
++                                           lastPosition: old.currentTime)
++        next.play()
++        fade = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] timer in
++            guard let self = self, let previous = self.outgoing else {
++                timer.invalidate()
++                return
++            }
++            guard previous.playerState == .playing, self.player.playWhenReady,
++                  self.player.playerState != .failed else {
++                self.finishFade()
++                return
++            }
++            self.mix = min(1, max(0, 1 - (previous.duration - previous.currentTime) / length))
++            self.applyMix()
++            if self.mix >= 1 { self.finishFade() }
++        }
++    }
++
+     @objc(load:resolver:rejecter:)
+     public func load(
+         trackDict: [String: Any],
+@@ -402,6 +528,8 @@
+             return
+         }
+
++        cancelPreparation()
++        finishFade()
+         player.load(item: track)
+         resolve(player.currentIndex)
+     }
+@@ -519,6 +647,8 @@
+     public func reset(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
++        cancelPreparation()
++        finishFade()
+         player.stop()
+         player.clear()
+         resolve(NSNull())
+@@ -535,6 +665,7 @@
+     public func pause(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
++        finishFade()
+         player.pause()
+         resolve(NSNull())
+     }
+@@ -556,6 +687,8 @@
+     public func stop(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
++        cancelPreparation()
++        finishFade()
+         player.stop()
+         resolve(NSNull())
+     }
+@@ -564,6 +697,7 @@
+     public func seekTo(time: Double, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
++        finishFade()
+         player.seek(to: time)
+         resolve(NSNull())
+     }
+@@ -572,6 +706,7 @@
+     public func seekBy(offset: Double, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
++        finishFade()
+         player.seek(by: offset)
+         resolve(NSNull())
+     }
+@@ -602,7 +737,8 @@
+     public func setVolume(level: Float, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
+-        player.volume = level
++        masterVolume = level
++        applyMix()
+         resolve(NSNull())
+     }
+
+@@ -610,7 +746,7 @@
+     public func getVolume(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+         if (rejectWhenNotInitialized(reject: reject)) { return }
+
+-        resolve(player.volume)
++        resolve(masterVolume)
+     }
+
+     @objc(setRate:resolver:rejecter:)
+diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayerBridge.m b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayerBridge.m
+--- a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayerBridge.m
++++ b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayerBridge.m
+@@ -11,4 +11,9 @@
+
+ @interface RCT_EXTERN_REMAP_MODULE(TrackPlayerModule, RNTrackPlayer, NSObject)
++
++// Serialize bridge commands with the transition timers and AVPlayer.
++- (dispatch_queue_t)methodQueue {
++    return dispatch_get_main_queue();
++}
+
+ RCT_EXTERN_METHOD(setupPlayer:(NSDictionary *)data
+@@ -30,4 +35,9 @@
+ RCT_EXTERN_METHOD(move:(nonnull NSNumber *)fromIndex
+                   toIndex:(nonnull NSNumber *)toIndex
++                  resolver:(RCTPromiseResolveBlock)resolve
++                  rejecter:(RCTPromiseRejectBlock)reject);
++
++RCT_EXTERN_METHOD(prepareCrossfade:(NSDictionary *)trackDict
++                  seconds:(double)seconds
+                   resolver:(RCTPromiseResolveBlock)resolve
+                   rejecter:(RCTPromiseRejectBlock)reject);

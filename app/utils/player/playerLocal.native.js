@@ -1,5 +1,6 @@
 import TrackPlayer, { AppKilledPlaybackBehavior, Capability, RepeatMode, State, useProgress, Event, useTrackPlayerEvents } from 'react-native-track-player'
-import { AppState } from 'react-native'
+import { useEffect } from 'react'
+import { AppState, NativeModules } from 'react-native'
 import * as FileSystem from 'expo-file-system'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
@@ -8,6 +9,9 @@ import { getPathSong, getTempPath, playablePath, storeSong } from '~/utils/cache
 import MyState from '~/utils/playerState'
 import logger from '~/utils/logger'
 import reportState from '~/utils/reportState'
+import { useSettings } from '~/contexts/settings'
+import { useOfflineMode } from '~/contexts/config'
+import { crossfadeTarget } from '~/utils/crossfade'
 import { neighborTracks } from '~/utils/tools'
 
 let isConnected = true
@@ -76,6 +80,7 @@ const initPlayer = async (songDispatch) => {
 		icon: require('~/../assets/icon.png')
 	})
 	const activeTrack = await TrackPlayer.getActiveTrack()
+	if (activeTrack && !activeId && global.config) rememberSource(activeTrack, global.config, loadToken)
 	if (song) songDispatch({ type: 'restore', song: song, isSongLoad: activeTrack != null })
 	TrackPlayer.setRepeatMode(RepeatMode.Off)
 	const state = (await TrackPlayer.getPlaybackState()).state
@@ -83,6 +88,12 @@ const initPlayer = async (songDispatch) => {
 }
 
 const useEvent = (song, songDispatch, _nextSong) => {
+	const { crossfadeSeconds, repeatQueue } = useSettings()
+	const offline = useOfflineMode()
+	useEffect(() => {
+		refreshCrossfade(crossfadeSeconds, repeatQueue)
+	}, [song.index, song.queue, song.actionEndOfSong, song.randomIndex, crossfadeSeconds, repeatQueue, offline])
+
 	useTrackPlayerEvents(
 		[
 			Event.PlaybackState,
@@ -115,7 +126,7 @@ const resumeSong = async () => {
 }
 
 const stopSong = async () => {
-	loadToken++
+	invalidateLoad()
 	await TrackPlayer.stop()
 }
 
@@ -207,6 +218,67 @@ let loadToken = 0
 let localTrack = null
 let wantsPlayback = false
 
+let activeId = null
+let staged = null
+let sequence = 0
+
+const invalidateLoad = () => {
+	staged = null
+	activeId = null
+	localTrack = null
+	return ++loadToken
+}
+
+const rememberSource = (track, config, token) => {
+	activeId = track.id
+	localTrack = /^(content|file):\/\//.test(track.url) && !track.isLiveStream &&
+		/^[a-zA-Z0-9-]+$/.test(track.id) && config.url && config.query && !config.offline
+		? { track, config, token } : null
+}
+
+// The native player owns the clock, including while the JS thread is asleep.
+export const refreshCrossfade = (seconds = global.crossfadeSeconds, repeat = global.repeatQueue) => {
+	const bridge = NativeModules?.TrackPlayerModule
+	if ((!seconds && !staged) || !bridge?.prepareCrossfade) return
+	const song = global.song
+	const target = isConnected && activeId && song?.queue?.[song.index]?.id === activeId
+		? crossfadeTarget(song, seconds, repeat) : null
+	const config = global.config
+	const offline = global.offlineMode
+	if (staged && target && staged.index === target.index && staged.id === target.track.id &&
+		staged.seconds === seconds && staged.offline === offline && staged.config === config) return
+	if (staged) {
+		staged = null
+		bridge.prepareCrossfade(null, 0).catch(error => logger.warn('Crossfade', error))
+	}
+	if (!target || !config) return
+
+	const pending = { index: target.index, id: target.track.id, config, offline, seconds, key: ++sequence }
+	staged = pending
+	return convertToTrack(target.track, config).then(track => {
+		if (pending !== staged) return
+		if (!track.url) {
+			staged = null
+			return
+		}
+		return bridge.prepareCrossfade({ ...track, viciTransition: pending.key }, seconds)
+	}).catch(error => {
+		if (pending === staged) staged = null
+		logger.warn('Crossfade', error)
+	})
+}
+
+export const acceptCrossfade = (track, dispatch) => {
+	if (!track?.viciTransition || track.viciTransition !== staged?.key) return false
+	const { index, config } = staged
+	if (global.song?.queue?.[index]?.id !== track.id) return false
+	const token = invalidateLoad()
+	rememberSource(track, config, token)
+	global.song = { ...global.song, index, songInfo: global.song.queue[index] }
+	dispatch({ type: 'setIndex', index })
+	return true
+}
+
 // A card can disappear after the file check. Replace only this load, once.
 export const recoverLocalTrack = async () => {
 	const current = localTrack
@@ -218,25 +290,24 @@ export const recoverLocalTrack = async () => {
 	if (current !== localTrack || token !== loadToken || global.offlineMode || !isConnected) return false
 	localTrack = null
 	logger.warn('Playback', 'Local audio is unreadable, switching to the server')
-	await TrackPlayer.load({ ...track, url: urlStream(config, track.id, global.streamFormat, global.maxBitRate) })
+	staged = null
+	await TrackPlayer.load({ ...track, viciTransition: null, url: urlStream(config, track.id, global.streamFormat, global.maxBitRate) })
 	if (token === loadToken && position > 0) await TrackPlayer.seekTo(position)
 	if (token === loadToken && wantsPlayback && !global.offlineMode && isConnected) await TrackPlayer.play()
 	return true
 }
 
 const loadSong = async (config, queue, index, position = 0) => {
-	const token = ++loadToken
+	const token = invalidateLoad()
 	wantsPlayback = true
 	const track = await convertToTrack(queue[index], config)
 	if (token !== loadToken) return
-	localTrack = /^(content|file):\/\//.test(track.url) && !track.isLiveStream &&
-		/^[a-zA-Z0-9-]+$/.test(track.id) && config.url && config.query && !config.offline
-		? { track, config, token } : null
 	if (!track.url) {
 		await TrackPlayer.stop()
 		if (token === loadToken) global.songDispatch?.({ type: 'setState', state: MyState.Error })
 		return
 	}
+	rememberSource(track, config, token)
 	await TrackPlayer.load(track)
 	if (token !== loadToken) return
 	if (position > 0) await TrackPlayer.seekTo(position)
@@ -271,8 +342,7 @@ const isVolumeSupported = () => {
 }
 
 const resetAudio = (songDispatch) => {
-	loadToken++
-	localTrack = null
+	invalidateLoad()
 	songDispatch({ type: 'reset' })
 	TrackPlayer.reset()
 }

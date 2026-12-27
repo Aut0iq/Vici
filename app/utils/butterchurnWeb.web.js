@@ -2,20 +2,7 @@ import React from 'react'
 import butterchurn from 'butterchurn'
 import butterchurnPresets from 'butterchurn-presets'
 
-let graph = null
-
-const getGraph = () => {
-	if (graph) return graph
-	const element = document.getElementById('audio')
-	const Context = window.AudioContext || window.webkitAudioContext
-	if (!element || !Context) return null
-
-	const context = new Context()
-	const source = context.createMediaElementSource(element)
-	source.connect(context.destination)
-	graph = { context, source }
-	return graph
-}
+import { getGraph } from '~/utils/audioGraph'
 
 const presetNames = () => Object.keys(butterchurnPresets.getPresets())
 

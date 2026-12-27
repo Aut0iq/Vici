@@ -3,15 +3,125 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as serviceWorkerRegistration from '~/services/serviceWorkerRegistration'
 
 import { urlStream, urlCover } from './url'
-import { nextRandomIndex, prevRandomIndex, queueWithout, saveQueue } from '~/utils/tools'
+import { nextRandomIndex, prevRandomIndex, queueWithout, remainingTracks, saveQueue } from '~/utils/tools'
 import { loadNow, loadSettled } from '~/utils/skipLoad'
 import { onTrackStart, onPlayingChange, onTrackEnd } from '~/services/scrobbler'
 import reportState from '~/utils/reportState'
 import State from '~/utils/playerState'
 import logger from '~/utils/logger'
 
-const audio = () => {
-	return document.getElementById('audio')
+import { audioElements, getGraph, resumeGraph } from '~/utils/audioGraph'
+import { crossfadeTarget } from '~/utils/crossfade'
+
+let active = null
+let activeId = null
+let prepared = null
+let fading = null
+let timer = null
+
+const audio = () => active || audioElements()[0]
+
+const release = element => {
+	element.pause()
+	element.removeAttribute('src')
+	element.load()
+}
+
+const cancelTransition = () => {
+	clearTimeout(timer)
+	if (prepared) {
+		const { context, gains } = getGraph()
+		gains.get(prepared.element).setValueAtTime(1, context.currentTime)
+		release(prepared.element)
+	}
+	prepared = null
+	if (!fading) return
+	const { context, gains } = getGraph()
+	release(fading)
+	fading = null
+	for (const gain of gains.values()) {
+		gain.cancelScheduledValues(0)
+		gain.setValueAtTime(1, context.currentTime)
+	}
+}
+
+const fadeIn = Float32Array.from({ length: 65 }, (_, i) => Math.sin(i * Math.PI / 128))
+const fadeOut = fadeIn.slice().reverse()
+
+const targetNow = () => {
+	const song = global.song
+	if (!activeId || song?.queue?.[song.index]?.id !== activeId) return null
+	return crossfadeTarget(song, global.crossfadeSeconds, global.repeatQueue)
+}
+
+const transition = async (item, dispatch) => {
+	const old = audio()
+	const next = item.element
+	const { context, gains } = getGraph()
+	item.starting = true
+	gains.get(next).setValueAtTime(0, context.currentTime)
+	next.volume = old.volume
+	try {
+		await next.play()
+	} catch {
+		if (prepared === item) cancelTransition()
+		return
+	}
+	if (prepared !== item) return
+	const target = targetNow()
+	const duration = old.duration - old.currentTime
+	if (old.paused || !Number.isFinite(duration) || duration <= 0 || target?.track.id !== item.id || target.seconds !== item.seconds) {
+		cancelTransition()
+		return
+	}
+	active = next
+	activeId = item.id
+	prepared = null
+	fading = old
+	const start = context.currentTime
+	gains.get(old).setValueCurveAtTime(fadeOut, start, duration)
+	gains.get(next).setValueCurveAtTime(fadeIn, start, duration)
+	clearTimeout(timer)
+	timer = setTimeout(cancelTransition, duration * 1000 + 50)
+	onTrackEnd()
+	global.song = { ...global.song, index: target.index, songInfo: target.track }
+	dispatch({ type: 'setIndex', index: target.index })
+	setMetadata(global.config, target.track)
+	onTrackStart(item.id, target.track.duration)
+	downloadNextSong(global.config, global.song.queue, target.index)
+}
+
+const checkTransition = dispatch => {
+	const sound = audio()
+	if (fading || sound.paused || sound.seeking) return
+	const remaining = sound.duration - sound.currentTime
+	const target = remaining > 0 && remaining <= 8 && targetNow()
+	if (!target || remaining > target.seconds + 3) {
+		if (prepared) cancelTransition()
+		return
+	}
+	const graph = getGraph()
+	if (!graph) return
+	if (graph.context.state !== 'running') {
+		resumeGraph()
+		return
+	}
+	if (prepared && (prepared.id !== target.track.id || prepared.seconds !== target.seconds)) cancelTransition()
+	if (!prepared) {
+		const element = audioElements().find(item => item !== sound)
+		prepared = { element, id: target.track.id, seconds: target.seconds }
+		element.preload = 'auto'
+		element.src = urlStream(global.config, target.track.id, global.streamFormat, global.maxBitRate)
+	}
+	const next = prepared.element
+	const windowSize = Math.min(target.seconds, sound.duration / 2, (next.duration || Infinity) / 2)
+	if (prepared.starting) return
+	clearTimeout(timer)
+	if (remaining > windowSize) {
+		timer = setTimeout(() => checkTransition(dispatch), (remaining - windowSize) * 1000)
+	} else if (next.readyState >= 3) {
+		transition(prepared, dispatch)
+	}
 }
 
 export const initService = async () => {
@@ -29,63 +139,69 @@ export const initPlayer = async (songDispatch) => {
 	songDispatch({ type: 'init' })
 	if (song) songDispatch({ type: 'restore', song, isSongLoad: false })
 
-	sound.addEventListener('error', () => {
-		reportState(songDispatch, State.Error)
-	})
-	sound.addEventListener('loadstart', () => {
-		reportState(songDispatch, State.Loading, true)
-	})
-	sound.addEventListener('waiting', () => {
-		reportState(songDispatch, State.Loading, true)
-	})
-	sound.addEventListener('canplay', () => {
-		audio().play()
-	})
-	sound.addEventListener('loadedmetadata', () => {
-		audio().play()
-	})
-	sound.addEventListener('loadeddata', () => {
-		audio().play()
-	})
-	sound.addEventListener('playing', () => {
-		navigator.mediaSession.playbackState = 'playing'
-		reportState(songDispatch, State.Playing)
-		onPlayingChange(true)
-	})
-	sound.addEventListener('play', () => {
-		navigator.mediaSession.playbackState = 'playing'
-		reportState(songDispatch, State.Playing)
-		onPlayingChange(true)
-	})
-	sound.addEventListener('pause', () => {
-		navigator.mediaSession.playbackState = 'paused'
-		reportState(songDispatch, State.Paused)
-		onPlayingChange(false)
-	})
-	sound.addEventListener('volumechange', () => {
-		global.isVolumeSupported = true
-		AsyncStorage.setItem('volume', String(sound.volume)).catch(() => { })
-	})
+	for (const element of audioElements()) {
+		const on = (name, handler) => element.addEventListener(name, () => {
+			if (element === audio()) handler()
+		})
+		element.addEventListener('ended', () => {
+			if (element === fading) cancelTransition()
+		})
+		element.addEventListener('canplay', () => {
+			if (element === prepared?.element) checkTransition(songDispatch)
+		})
+		on('timeupdate', () => checkTransition(songDispatch))
+		on('error', () => {
+			cancelTransition()
+			reportState(songDispatch, State.Error)
+		})
+		on('loadstart', () => {
+			reportState(songDispatch, State.Loading, true)
+		})
+		on('waiting', () => {
+			reportState(songDispatch, State.Loading, true)
+		})
+		on('playing', () => {
+			navigator.mediaSession.playbackState = 'playing'
+			reportState(songDispatch, State.Playing)
+			onPlayingChange(true)
+		})
+		on('play', () => {
+			navigator.mediaSession.playbackState = 'playing'
+			reportState(songDispatch, State.Playing)
+			onPlayingChange(true)
+		})
+		on('pause', () => {
+			cancelTransition()
+			navigator.mediaSession.playbackState = 'paused'
+			reportState(songDispatch, State.Paused)
+			onPlayingChange(false)
+		})
+		on('volumechange', () => {
+			global.isVolumeSupported = true
+			AsyncStorage.setItem('volume', String(element.volume)).catch(() => { })
+		})
+		on('ended', () => {
+			cancelTransition()
+			if (!global.song?.queue?.length) return
+			onTrackEnd(global.song.actionEndOfSong === 'repeat')
+			if (global.song.actionEndOfSong === 'repeat') {
+				if (audio().duration < 1) {
+					reload()
+					return
+				} else {
+					setPosition(0)
+					resumeSong()
+				}
+			} else if (global.repeatQueue || remainingTracks(global.song) > 0) {
+				nextSong(global.config, global.song, songDispatch)
+			}
+		})
+		on('canplaythrough', () => {
+			downloadNextSong(global.config, global.song.queue, global.song.index)
+		})
+	}
 	sound.volume = 0.99
 	sound.volume = savedVolume >= 0 && savedVolume <= 1 ? savedVolume : 1
-	sound.addEventListener('ended', () => {
-		if (!global.song?.queue?.length) return
-		onTrackEnd(global.song.actionEndOfSong === 'repeat')
-		if (global.song.actionEndOfSong === 'repeat') {
-			if (audio().duration < 1) {
-				reload()
-				return
-			} else {
-				setPosition(0)
-				resumeSong()
-			}
-		} else {
-			nextSong(global.config, global.song, songDispatch)
-		}
-	})
-	sound.addEventListener('canplaythrough', () => {
-		downloadNextSong(global.config, global.song.queue, global.song.index)
-	})
 
 	navigator.mediaSession.setActionHandler("pause", () => {
 		pauseSong()
@@ -146,7 +262,6 @@ const useTime = () => {
 	})
 
 	React.useEffect(() => {
-		const sound = audio()
 		const timeUpdateHandler = () => {
 			setTime({
 				position: audio().currentTime,
@@ -154,11 +269,16 @@ const useTime = () => {
 			})
 		}
 
-		sound.addEventListener('timeupdate', timeUpdateHandler)
-		sound.addEventListener('durationchange', timeUpdateHandler)
+		const elements = audioElements()
+		for (const element of elements) {
+			element.addEventListener('timeupdate', timeUpdateHandler)
+			element.addEventListener('durationchange', timeUpdateHandler)
+		}
 		return () => {
-			sound.removeEventListener('timeupdate', timeUpdateHandler)
-			sound.removeEventListener('durationchange', timeUpdateHandler)
+			for (const element of elements) {
+				element.removeEventListener('timeupdate', timeUpdateHandler)
+				element.removeEventListener('durationchange', timeUpdateHandler)
+			}
 		}
 	}, [])
 
@@ -186,7 +306,11 @@ const downloadNextSong = async (config, queue, currentIndex) => {
 export const unloadSong = async () => { }
 
 const loadSong = async (config, queue, index) => {
+	cancelTransition()
+	if (global.crossfadeSeconds) getGraph()
+	resumeGraph()
 	const song = queue[index]
+	activeId = song.id
 	const sound = audio()
 
 	sound.src = urlStream(config, song.id, global.streamFormat, global.maxBitRate)
@@ -197,6 +321,10 @@ const loadSong = async (config, queue, index) => {
 		.catch((error) => {
 			if (error?.name !== 'AbortError') logger.error('loadSong', error)
 		})
+	setMetadata(config, song)
+}
+
+const setMetadata = (config, song) => {
 	navigator.mediaSession.metadata = new MediaMetadata({
 		title: song.title,
 		artist: song.artist,
@@ -214,6 +342,8 @@ export const playSong = async (config, songDispatch, queue, index, endless = nul
 
 export const setIndex = async (config, songDispatch, queue, index) => {
 	if (queue && index >= 0 && index < queue.length) {
+		cancelTransition()
+		activeId = null
 		if (global.song) global.song = { ...global.song, index, songInfo: queue[index] }
 		songDispatch({ type: 'setIndex', index })
 		loadSettled(() => loadSong(config, queue, index))
@@ -247,23 +377,26 @@ export const previousSong = async (config, staleSong, songDispatch) => {
 }
 
 export const reload = async () => {
+	cancelTransition()
 	audio().load()
+	resumeSong()
 }
 
 export const pauseSong = async () => {
+	cancelTransition()
 	audio().pause()
 }
 
 export const resumeSong = async () => {
+	resumeGraph()
 	audio().play()
 }
 
-export const stopSong = async () => {
-	audio().pause()
-}
+export const stopSong = pauseSong
 
 export const setPosition = async (position) => {
 	if (position === Infinity) return
+	cancelTransition()
 	const sound = audio()
 
 	if (position < 0) position = 0
@@ -276,6 +409,7 @@ export const setVolume = async (volume) => {
 	if (volume > 1) volume = 1
 	if (volume < 0) volume = 0
 	audio().volume = volume
+	if (fading) fading.volume = volume
 }
 
 export const getVolume = () => {
@@ -286,14 +420,14 @@ const useVolume = () => {
 	const [volume, setVol] = React.useState(getVolume())
 
 	React.useEffect(() => {
-		const sound = audio()
 		const volumeChangeHandler = () => {
-			setVol(sound.volume)
+			setVol(getVolume())
 		}
 
-		sound.addEventListener('volumechange', volumeChangeHandler)
+		const elements = audioElements()
+		for (const element of elements) element.addEventListener('volumechange', volumeChangeHandler)
 		return () => {
-			sound.removeEventListener('volumechange', volumeChangeHandler)
+			for (const element of elements) element.removeEventListener('volumechange', volumeChangeHandler)
 		}
 	}, [])
 
@@ -315,6 +449,8 @@ export const isVolumeSupported = () => {
 }
 
 export const resetAudio = (songDispatch) => {
+	cancelTransition()
+	activeId = null
 	songDispatch({ type: 'reset' })
 	const sound = audio()
 	sound.src = ''

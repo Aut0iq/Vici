@@ -62,6 +62,10 @@
         "Reverse playlist tracks Description": "활성화 시, 최근에 추가된 트랙이 먼저 표시됩니다."
       },
       "player": {
+        "Crossfade": "크로스페이드",
+        "Crossfade Description": "현재 곡의 음량이 서서히 줄어들면서 다음 곡의 음량이 커집니다.",
+        "Off": "끄기",
+        "Seconds": "{{seconds}} 초",
         "Stream format": "스트리밍 포맷",
         "Stream format Description": "재생할 때의 스트리밍 포맷을 설정합니다.",
         "Max bitrate": "최대 비트레이트",

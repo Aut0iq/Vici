@@ -2,7 +2,7 @@ import TrackPlayer, { Event, State } from "react-native-track-player"
 
 import Player from "~/utils/player"
 import { downloadNextSong } from "~/utils/player"
-import { recoverLocalTrack } from "~/utils/player/playerLocal"
+import { acceptCrossfade, refreshCrossfade, recoverLocalTrack } from "~/utils/player/playerLocal"
 import { songReducer } from "~/contexts/song"
 import logger from "~/utils/logger"
 import { onTrackStart, onPlayingChange, onTrackEnd } from "~/services/scrobbler"
@@ -97,6 +97,7 @@ module.exports = async () => {
 		} else Player.nextSong(global.config, global.song, songDispatch)
 	})
 	on(Event.PlaybackActiveTrackChanged, async (event) => {
+		if (acceptCrossfade(event.track, songDispatch)) onTrackEnd()
 		if (!lockDownload && global.song?.queue?.length) {
 			lockDownload = true
 			downloadNextSong(global.song.queue, global.song.index)
@@ -114,6 +115,7 @@ module.exports = async () => {
 	let lastState = null
 	on(Event.PlaybackState, ({ state }) => {
 		onPlayingChange(state === State.Playing)
+		if (state === State.Playing) refreshCrossfade()
 		if (STATE_NAMES[state] && lastState === State.Playing) {
 			const id = global.song?.songInfo?.id
 			TrackPlayer.getProgress()
@@ -125,7 +127,10 @@ module.exports = async () => {
 		}
 		if (state !== State.Buffering && state !== State.Loading && state !== State.Ready) lastState = state
 	})
-	on(Event.PlaybackProgressUpdated, ({ position }) => savePosition(global.song?.songInfo?.id, position))
+	on(Event.PlaybackProgressUpdated, ({ position }) => {
+		savePosition(global.song?.songInfo?.id, position)
+		refreshCrossfade()
+	})
 	on(Event.PlaybackError, (error) => {
 		logger.error('PlaybackError', error.code, error.message)
 		recoverLocalTrack().catch(failure => logger.error('Playback', failure.message))

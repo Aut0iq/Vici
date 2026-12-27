@@ -61,6 +61,10 @@
         "Reverse playlist tracks Description": "Inverser l'ordre des pistes dans la playlist."
       },
       "player": {
+        "Crossfade": "Fondu enchaîné",
+        "Crossfade Description": "Le volume du morceau en cours baisse tandis que celui du suivant augmente.",
+        "Off": "Désactivé",
+        "Seconds": "{{seconds}} s",
         "Stream format": "Format du flux",
         "Stream format description": "Spécifiez le format du flux à lire.",
         "Max bitrate": "Débit maximal",

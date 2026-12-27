@@ -61,6 +61,10 @@
         "Reverse playlist tracks Description": "Se está activado, as cancións engadidas máis recentemente mostraranse primeiro."
       },
       "player": {
+        "Crossfade": "Fundido cruzado",
+        "Crossfade Description": "O volume dunha pista baixa mentres sobe o da seguinte.",
+        "Off": "Desactivado",
+        "Seconds": "{{seconds}} s",
         "Stream format": "Formato de transmisión",
         "Stream format Description": "Especifica o formato do fluxo a reproducir.",
         "Max bitrate": "Taxa de bits máxima",

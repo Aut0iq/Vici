@@ -61,6 +61,10 @@
         "Reverse playlist tracks Description": "Wenn aktiv, werden zuletzt hinzugefügte Lieder zuerst angezeigt."
       },
       "player": {
+        "Crossfade": "Überblenden",
+        "Crossfade Description": "Während ein Titel ausgeblendet wird, wird der nächste eingeblendet.",
+        "Off": "Aus",
+        "Seconds": "{{seconds}} s",
         "Stream format": "Übertragungsformat",
         "Stream format Description": "Lege das Format der zu wiedergebenden Übertragung fest.",
         "Max bitrate": "Maximale Bitrate",

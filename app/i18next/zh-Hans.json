@@ -61,6 +61,10 @@
         "Reverse playlist tracks Description": "如果启用，最近添加的曲目将优先显示。"
       },
       "player": {
+        "Crossfade": "交叉淡化",
+        "Crossfade Description": "当前歌曲逐渐淡出的同时，下一首歌曲逐渐淡入。",
+        "Off": "关闭",
+        "Seconds": "{{seconds}} 秒",
         "Stream format": "流格式",
         "Stream format Description": "指定播放流的格式。",
         "Max bitrate": "最大比特率",

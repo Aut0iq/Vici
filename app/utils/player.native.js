@@ -81,6 +81,7 @@ export const downloadNextSong = async (queue, currentIndex) => {
 }
 
 export const playSong = async (config, songDispatch, queue, index, endless = null) => {
+	if (type === 'local' && await LocalPlayer.isCallActive()) return
 	await loadNow(() => loadSong(config, queue, index))
 	songDispatch({ type: 'setQueue', queue, index, endless })
 	songDispatch({ type: 'setActionEndOfSong', action: 'next' })
@@ -128,6 +129,7 @@ export const loadSong = async (config, queue, index, position = 0) => {
 export const unloadSong = async () => { }
 export const setIndex = async (config, songDispatch, queue, index) => {
 	if (queue && index >= 0 && index < queue.length) {
+		if (type === 'local' && await LocalPlayer.isCallActive()) return
 		if (global.song) global.song = { ...global.song, index, songInfo: queue[index] }
 		songDispatch({ type: 'setIndex', index })
 		loadSettled(() => loadSong(config, queue, index))

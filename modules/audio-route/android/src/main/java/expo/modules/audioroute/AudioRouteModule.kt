@@ -77,6 +77,7 @@ class AudioRouteModule : Module() {
     }
 
     AsyncFunction("isExternalConnected") {
+      if (audioManager?.mode != AudioManager.MODE_NORMAL) return@AsyncFunction false
       val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
       devices?.any { isExternal(it.type) } ?: false
     }
@@ -90,6 +91,7 @@ class AudioRouteModule : Module() {
             skipFirstCallback = false
             return
           }
+          if (manager.mode != AudioManager.MODE_NORMAL) return
           val device = addedDevices?.firstOrNull { isExternal(it.type) } ?: return
           val context = appContext.reactContext
           if (typeName(device.type) == "bluetooth" && context != null &&

@@ -2,7 +2,7 @@ import TrackPlayer, { Event, State } from "react-native-track-player"
 
 import Player from "~/utils/player"
 import { downloadNextSong } from "~/utils/player"
-import { acceptCrossfade, refreshCrossfade, recoverLocalTrack } from "~/utils/player/playerLocal"
+import { acceptCrossfade, onCallPause, refreshCrossfade, recoverLocalTrack } from "~/utils/player/playerLocal"
 import { songReducer } from "~/contexts/song"
 import logger from "~/utils/logger"
 import { onTrackStart, onPlayingChange, onTrackEnd } from "~/services/scrobbler"
@@ -12,7 +12,7 @@ import { savePosition } from "~/services/headphones"
 let lockDownload = false
 let shouldPlay = false
 let pauseTimer = null
-let focusLost = false
+let focusGeneration = 0
 let ducked = false
 let savedVolume = 1
 let subscriptions = []
@@ -46,44 +46,50 @@ module.exports = async () => {
 	on(Event.RemoteNext, () => Player.nextSong(global.config, global.song, songDispatch))
 	on(Event.RemotePrevious, () => Player.previousSong(global.config, global.song, songDispatch))
 	on(Event.RemoteSeek, (event) => Player.setPosition(event.position))
-	on(Event.RemoteDuck, (event) => {
+	on(Event.RemoteDuck, async (event) => {
+		const generation = ++focusGeneration
 		clearTimeout(pauseTimer)
 		pauseTimer = null
-		focusLost = event.paused
-		TrackPlayer.getPlaybackState()
-			.then(({ state }) => {
-				if (event.paused) {
-					logger.info('Playback', `Audio focus lost (${event.permanent ? 'another app took the audio' : 'temporarily'}), player ${STATE_NAMES[state] || state}: ${trackName()}`)
-					if (state === State.Playing) {
-						if (event.permanent) {
-							Player.stopSong()
-							shouldPlay = false
-						} else {
-							TrackPlayer.getVolume()
-								.then((volume) => { if (!ducked) savedVolume = volume; ducked = true })
-								.catch(() => { })
-							TrackPlayer.setVolume(0.5)
-							shouldPlay = true
-							clearTimeout(pauseTimer)
-							pauseTimer = setTimeout(() => {
-								pauseTimer = null
-								if (!focusLost) return
-								logger.info('Playback', 'Paused: audio focus did not come back within 5 s')
-								Player.pauseSong()
-							}, 5000)
-						}
-					}
-				}
-				else if (shouldPlay) {
-					clearTimeout(pauseTimer)
-					pauseTimer = null
-					logger.info('Playback', 'Audio focus returned, resuming')
-					ducked = false
-					TrackPlayer.setVolume(savedVolume)
-					Player.resumeSong()
-					shouldPlay = false
-				}
-			})
+		if (event.phoneCall) {
+			// The native player already paused both tracks. Cancel any pending resume.
+			onCallPause()
+			shouldPlay = false
+			if (ducked) {
+				ducked = false
+				await TrackPlayer.setVolume(savedVolume)
+			}
+			return
+		}
+		if (!event.paused) {
+			if (!shouldPlay) return
+			shouldPlay = false
+			ducked = false
+			await TrackPlayer.setVolume(savedVolume)
+			if (generation === focusGeneration) Player.resumeSong()
+			return
+		}
+		const { state } = await TrackPlayer.getPlaybackState()
+		if (generation !== focusGeneration || state !== State.Playing) return
+		logger.info('Playback', `Audio focus lost (${event.permanent ? 'permanently' : 'temporarily'}): ${trackName()}`)
+		if (event.permanent) {
+			shouldPlay = false
+			Player.stopSong()
+			return
+		}
+		if (!ducked) {
+			const volume = await TrackPlayer.getVolume().catch(() => 1)
+			if (generation !== focusGeneration) return
+			savedVolume = volume
+			ducked = true
+		}
+		TrackPlayer.setVolume(0.5)
+		shouldPlay = true
+		pauseTimer = setTimeout(() => {
+			pauseTimer = null
+			if (generation !== focusGeneration) return
+			logger.info('Playback', 'Paused: audio focus did not come back within 5 s')
+			Player.pauseSong()
+		}, 5000)
 	})
 	on(Event.PlaybackQueueEnded, (_event) => {
 		if (!global.song?.queue?.length) return

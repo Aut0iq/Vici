@@ -12,8 +12,9 @@ const config = { url: 'https://test.invalid', query: 'u=test', folderCache: 'tes
 const setup = async ({ mounted = true, exists = true } = {}) => {
 	const loads = [], seeks = [], plays = [], transitions = []
 	const storage = new Map([['downloads.test', JSON.stringify({ [track.id]: { song: track, uri } })]])
-	const device = { mounted, exists }
+	const device = { mounted, exists, inCall: false }
 	const player = {
+		isCallActive: async () => device.inCall,
 		load: async item => loads.push(item),
 		prepareCrossfade: async (item, seconds) => transitions.push({ item, seconds }),
 		getActiveTrack: async () => loads.at(-1),
@@ -52,19 +53,21 @@ const setup = async ({ mounted = true, exists = true } = {}) => {
 		const { code } = transformFileSync(file, {
 			configFile: false, babelrc: false, plugins: ['@babel/plugin-transform-modules-commonjs'],
 		})
-		const exports = {}
-		new Function('exports', 'require', 'global', code)(exports, key => {
+		const module = { exports: {} }
+		new Function('module', 'exports', 'require', 'global', code)(module, module.exports, key => {
 			assert.ok(modules[key], key)
 			return modules[key]
 		}, globals)
-		return exports
+		return module.exports
 	}
 	modules['~/utils/crossfade'] = load('crossfade.js')
 	modules['~/utils/url'] = load('url.js')
 	const cache = modules['~/utils/cache'] = load('cache.native.js')
 	await cache.initCacheSong()
-	const { default: local, recoverLocalTrack, refreshCrossfade, acceptCrossfade } = load('player/playerLocal.native.js')
+	const native = modules['~/utils/player/playerLocal'] = load('player/playerLocal.native.js')
+	const { default: local, recoverLocalTrack, refreshCrossfade, acceptCrossfade } = native
 	return { loads, seeks, plays, transitions, cache, player, globals, local, device, recoverLocalTrack, refreshCrossfade, acceptCrossfade,
+		modules, load,
 		start: () => local.loadSong(config, [track], 0) }
 }
 
@@ -197,4 +200,101 @@ test('queue edits, disabling and manual skips invalidate stale transitions', asy
 	await refreshCrossfade(1)
 	await local.loadSong(config, globals.song.queue, 1)
 	assert.equal(acceptCrossfade(transitions.at(-1).item, assert.fail), false)
+})
+
+const setupService = async () => {
+	const fixture = await setup()
+	const { modules, player, load } = fixture
+	const handlers = {}
+	const volumes = []
+	Object.assign(player, {
+		addEventListener: (event, handler) => { handlers[event] = handler },
+		getPlaybackState: async () => ({ state: 'Playing' }),
+		getVolume: async () => 0.8,
+		setVolume: async value => volumes.push(value),
+	})
+	Object.assign(modules['react-native-track-player'], {
+		Event: new Proxy({}, { get: (_, name) => name }),
+		State: { Playing: 'Playing' },
+	})
+	Object.assign(modules, {
+		'~/utils/player/playerCast': {},
+		'~/utils/player/playerUpnp': {},
+		'~/utils/skipLoad': { loadNow: fn => fn(), loadSettled: fn => fn() },
+		'~/utils/tools': { saveQueue() {} },
+		'~/contexts/song': {},
+		'~/services/scrobbler': {},
+		'~/../modules/audio-route': {},
+	})
+	const controls = modules['~/utils/player'] = load('player.native.js')
+	const headphones = modules['~/services/headphones'] = load('../services/headphones.native.js')
+	await load('../services/servicePlayback.js')()
+	return { ...fixture, controls, headphones, handlers, volumes }
+}
+
+test('call blocks play, queue changes, headset buttons and Bluetooth autoplay until manual resume', async () => {
+	const { device, handlers, controls, headphones, globals, plays, loads } = await setupService()
+	const queue = [track, { id: 'song-2' }]
+	globals.song = { queue, index: 0, isInit: true, isSongLoad: true }
+	device.inCall = true
+	await handlers.RemoteDuck({ paused: true, phoneCall: true })
+	await handlers.RemotePlay()
+	await controls.resumeSong()
+	await controls.playSong(config, assert.fail, queue, 1)
+	await controls.setIndex(config, assert.fail, queue, 1)
+	await headphones.resumeOnConnect('bluetooth')
+	assert.equal(globals.song.index, 0)
+	assert.equal(loads.length, 0)
+	device.inCall = false
+	await handlers.RemoteDuck({ paused: false })
+	assert.deepEqual(plays, [])
+	await controls.resumeSong()
+	assert.deepEqual(plays, [true])
+})
+
+test('call cancels pending duck and restores volume without auto-resume', async () => {
+	const { handlers, volumes, plays } = await setupService()
+	await handlers.RemoteDuck({ paused: true })
+	await handlers.RemoteDuck({ paused: true, phoneCall: true })
+	await handlers.RemoteDuck({ paused: false })
+	assert.deepEqual(volumes, [0.5, 0.8])
+	assert.equal(plays.length, 0)
+})
+
+test('a late audio focus callback cannot override the call pause', async () => {
+	const { handlers, player, volumes, plays } = await setupService()
+	const gate = Promise.withResolvers()
+	player.getPlaybackState = () => gate.promise
+	const interrupted = handlers.RemoteDuck({ paused: true })
+	await handlers.RemoteDuck({ paused: true, phoneCall: true })
+	gate.resolve({ state: 'Playing' })
+	await interrupted
+	await handlers.RemoteDuck({ paused: false })
+	assert.deepEqual(volumes, [])
+	assert.deepEqual(plays, [])
+})
+
+test('a call revokes pending playback even when loading finishes after hangup', async () => {
+	const { handlers, start, plays, player } = await setupService()
+	const gate = Promise.withResolvers()
+	const loading = Promise.withResolvers()
+	player.load = () => {
+		loading.resolve()
+		return gate.promise
+	}
+	const playback = start()
+	await loading.promise
+	await handlers.RemoteDuck({ paused: true, phoneCall: true })
+	gate.resolve()
+	await playback
+	assert.deepEqual(plays, [])
+})
+
+test('ordinary short audio interruptions still resume playback', async () => {
+	const { handlers, volumes, plays } = await setupService()
+	await handlers.RemoteDuck({ paused: true })
+	await handlers.RemoteDuck({ paused: false })
+	await new Promise(resolve => setImmediate(resolve))
+	assert.deepEqual(volumes, [0.5, 0.8])
+	assert.equal(plays.length, 1)
 })

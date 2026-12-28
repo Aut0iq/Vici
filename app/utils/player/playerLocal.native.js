@@ -115,14 +115,29 @@ const reload = async () => {
 	if (!await recoverLocalTrack()) await TrackPlayer.retry()
 }
 
+export const isCallActive = async () => {
+	const bridge = NativeModules?.TrackPlayerModule
+	return bridge?.isCallActive ? bridge.isCallActive() : false
+}
+
+// A native call pause also revokes play requests waiting on storage or recovery.
+export const onCallPause = () => {
+	wantsPlayback = false
+}
+
 const pauseSong = async () => {
 	wantsPlayback = false
 	await TrackPlayer.pause()
 }
 
 const resumeSong = async () => {
+	const token = loadToken
 	wantsPlayback = true
-	await TrackPlayer.play()
+	if (await isCallActive()) {
+		if (token === loadToken) wantsPlayback = false
+		return
+	}
+	if (wantsPlayback && token === loadToken) await TrackPlayer.play()
 }
 
 const stopSong = async () => {
@@ -367,6 +382,7 @@ const disconnect = async (_device) => {
 
 export default {
 	initService,
+	isCallActive,
 	initPlayer,
 	pauseSong,
 	resumeSong,

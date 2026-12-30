@@ -4,7 +4,7 @@ index ac33473..49ce42f 100644
 +++ b/node_modules/react-native-track-player/android/build.gradle
 @@ -50,7 +50,9 @@ repositories {
  }
- 
+
  dependencies {
 -    implementation 'com.github.doublesymmetry:kotlinaudio:v2.1.0'
 +		// my github repository https://github.com/sawyerf/KotlinAudio
@@ -12,7 +12,7 @@ index ac33473..49ce42f 100644
 +    // implementation 'com.github.doublesymmetry:kotlinaudio:v2.1.0'
      // used when building against local maven
  //    implementation "com.github.doublesymmetry:kotlin-audio:2.1.0"
- 
+
 diff --git a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt
 index b2409a0..732d4de 100644
 --- a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/module/MusicModule.kt
@@ -28,7 +28,7 @@ index b2409a0..732d4de 100644
 @@ -159,6 +160,11 @@ class MusicModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaM
          }
      }
- 
+
 +    private fun canStartInBackground(): Boolean {
 +        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 +        return power?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -39,7 +39,7 @@ index b2409a0..732d4de 100644
          if (isServiceBound) {
 @@ -170,7 +176,7 @@ class MusicModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaM
          }
- 
+
          // prevent crash Fatal Exception: android.app.RemoteServiceException$ForegroundServiceDidNotStartInTimeException
 -        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && AppForegroundTracker.backgrounded) {
 +        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && AppForegroundTracker.backgrounded && !canStartInBackground()) {
@@ -82,11 +82,13 @@ index b2409a0..732d4de 100644
 diff --git a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
 --- a/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
 +++ b/node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service/MusicService.kt
-@@ -4,11 +4,13 @@
+@@ -4,11 +4,15 @@
  import android.content.Context
  import android.content.Intent
  import android.content.pm.ServiceInfo
 +import android.media.AudioManager
++import android.media.AudioDeviceInfo
++import android.media.AudioDeviceCallback
  import android.net.Uri
  import android.os.Binder
  import android.os.Build
@@ -96,7 +98,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
  import android.support.v4.media.RatingCompat
  import androidx.annotation.MainThread
  import androidx.core.app.NotificationCompat
-@@ -35,6 +37,8 @@
+@@ -35,6 +39,8 @@
  import com.facebook.react.modules.core.DeviceEventManagerModule
  import com.google.android.exoplayer2.ui.R as ExoPlayerR
  import kotlinx.coroutines.*
@@ -105,7 +107,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
  import kotlinx.coroutines.flow.flow
  import java.util.concurrent.TimeUnit
  import kotlin.system.exitProcess
-@@ -43,6 +47,19 @@
+@@ -43,6 +49,20 @@
  @MainThread
  class MusicService : HeadlessJsTaskService() {
      private lateinit var player: QueuedAudioPlayer
@@ -122,10 +124,11 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 +    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 +    private var removeModeListener: (() -> Unit)? = null
 +    private var blockUntil = 0L
++    private var callResume: Job? = null
      private val binder = MusicBinder()
      private val scope = MainScope()
      private var progressUpdateJob: Job? = null
-@@ -85,7 +102,9 @@
+@@ -85,7 +105,9 @@
      var playWhenReady: Boolean
          get() = player.playWhenReady
          set(value) {
@@ -135,7 +138,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
          }
 
      private var latestOptions: Bundle? = null
-@@ -156,10 +175,13 @@
+@@ -156,10 +178,13 @@
 
          val automaticallyUpdateNotificationMetadata = playerOptions?.getBoolean(AUTO_UPDATE_METADATA, true) ?: true
 
@@ -149,7 +152,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
      }
 
      @MainThread
-@@ -300,8 +322,177 @@
+@@ -300,8 +325,231 @@
          player.add(items, atIndex)
      }
 
@@ -179,7 +182,59 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 +        return true
 +    }
 +
++    private fun hasHeadphones(includeCallRoute: Boolean = false): Boolean = audioManager
++        .getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
++            when (it.type) {
++                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
++                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
++                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE,
++                AudioDeviceInfo.TYPE_HEARING_AID -> true
++                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> includeCallRoute
++                else -> false
++            }
++        }
++
++    private fun cancelCallResume() {
++        callResume?.cancel()
++        callResume = null
++    }
++
++    private fun awaitCallEnd(headphones: Boolean) {
++        callResume = transitions.launch {
++            // Call mode may briefly return to normal during Bluetooth handoff.
++            while (isActive) {
++                while (isCallMode(audioManager.mode)) delay(400)
++                delay(1500)
++                if (isCallActive()) continue
++                if (headphones && !hasHeadphones()) {
++                    // Sleep until a media output returns. A call-only SCO route is insufficient.
++                    val connected = CompletableDeferred<Unit>()
++                    val callback = object : AudioDeviceCallback() {
++                        override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
++                            if (hasHeadphones()) connected.complete(Unit)
++                        }
++                    }
++                    audioManager.registerAudioDeviceCallback(callback, null)
++                    try {
++                        if (!hasHeadphones()) connected.await()
++                    } finally {
++                        audioManager.unregisterAudioDeviceCallback(callback)
++                    }
++                    continue
++                }
++                callResume = null
++                emit(MusicEvents.BUTTON_DUCK, Bundle().apply {
++                    putBoolean(IS_PAUSED_KEY, false)
++                    putBoolean("callResumeReady", true)
++                })
++                return@launch
++            }
++        }
++    }
++
 +    private fun pauseForCall() {
++        val interrupted = player.isPlaying || player.playerState == AudioPlayerState.PLAYING
++        if (interrupted && callResume == null) awaitCallEnd(hasHeadphones(includeCallRoute = true))
 +        player.pause()
 +        outgoing?.pause()
 +        discardStandby()
@@ -187,6 +242,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 +        emit(MusicEvents.BUTTON_DUCK, Bundle().apply {
 +            putBoolean(IS_PAUSED_KEY, true)
 +            putBoolean("phoneCall", true)
++            putBoolean("interruptedPlayback", interrupted)
 +        })
 +    }
 +
@@ -221,6 +277,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 +    }
 +
 +    private fun cancelTransition() {
++        cancelCallResume()
 +        preparation?.cancel()
 +        preparation = null
 +        discardStandby()
@@ -327,7 +384,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
          player.load(track.toAudioItem())
      }
 
-@@ -322,21 +513,27 @@
+@@ -322,21 +570,29 @@
 
      @MainThread
      fun clear() {
@@ -338,11 +395,13 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
      @MainThread
      fun play() {
 +        if (blockForCall()) return
++        cancelCallResume()
          player.play()
      }
 
      @MainThread
      fun pause() {
++        cancelCallResume()
          player.pause()
 +        finishFade()
      }
@@ -355,7 +414,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
          player.stop()
      }
 
-@@ -367,11 +564,13 @@
+@@ -367,11 +623,13 @@
 
      @MainThread
      fun seekTo(seconds: Float) {
@@ -369,7 +428,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
          player.seekBy((offset.toLong()), TimeUnit.SECONDS)
      }
 
-@@ -400,11 +599,12 @@
+@@ -400,11 +658,12 @@
      }
 
      @MainThread
@@ -384,7 +443,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
      }
 
      @MainThread
-@@ -604,9 +804,11 @@
+@@ -604,9 +863,11 @@
      private fun observeEvents() {
          scope.launch {
              event.stateChange.collect {
@@ -396,7 +455,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
                      emitQueueEndedEvent()
                  }
              }
-@@ -625,12 +827,12 @@
+@@ -625,12 +886,12 @@
          }
 
          scope.launch {
@@ -415,7 +474,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
              }
          }
 
-@@ -711,6 +913,17 @@
+@@ -711,6 +972,17 @@
              }
          }
 
@@ -433,7 +492,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
          scope.launch {
              event.playWhenReadyChange.collect {
                  Bundle().apply {
-@@ -722,6 +935,7 @@
+@@ -722,6 +994,7 @@
 
          scope.launch {
              event.playbackError.collect {
@@ -441,7 +500,15 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
                  emit(MusicEvents.PLAYBACK_ERROR, getPlaybackErrorBundle())
              }
          }
-@@ -798,8 +1012,14 @@
+@@ -771,6 +1044,7 @@
+
+         if (!::player.isInitialized) return
+
++        if (appKilledPlaybackBehavior != AppKilledPlaybackBehavior.CONTINUE_PLAYBACK) cancelCallResume()
+         when (appKilledPlaybackBehavior) {
+             AppKilledPlaybackBehavior.PAUSE_PLAYBACK -> player.pause()
+             AppKilledPlaybackBehavior.STOP_PLAYBACK_AND_REMOVE_NOTIFICATION -> {
+@@ -798,8 +1072,14 @@
 
      @MainThread
      override fun onDestroy() {
@@ -456,7 +523,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
              player.destroy()
          }
 
-@@ -812,6 +1032,16 @@
+@@ -812,6 +1092,16 @@
      }
 
      companion object {
@@ -476,7 +543,7 @@ diff --git a/node_modules/react-native-track-player/android/src/main/java/com/do
 diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
 --- a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
 +++ b/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPlayer.swift
-@@ -8,15 +8,23 @@
+@@ -8,15 +8,26 @@
 
  import Foundation
  import MediaPlayer
@@ -499,22 +566,35 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
 +    private var masterVolume: Float = 1
 +    private var mix: Double = 1
 +    private let callObserver = CXCallObserver()
++    private var resumePending = false
++    private var needsHeadphones = false
++    private var resumeWork: DispatchWorkItem?
      private let audioSessionController = AudioSessionController.shared
      private var shouldEmitProgressEvent: Bool = false
      private var shouldResumePlaybackAfterInterruptionEnds: Bool = false
-@@ -34,6 +42,11 @@
+@@ -34,6 +45,13 @@
          EventEmitter.shared.register(eventEmitter: self)
          audioSessionController.delegate = self
          player.playWhenReady = false;
 +        observePlayer()
 +        callObserver.setDelegate(self, queue: .main)
++        NotificationCenter.default.addObserver(self, selector: #selector(routeChangedAfterCall(_:)),
++                                               name: AVAudioSession.routeChangeNotification, object: nil)
 +    }
 +
 +    private func observePlayer() {
          player.event.receiveChapterMetadata.addListener(self, handleAudioPlayerChapterMetadataReceived)
          player.event.receiveTimedMetadata.addListener(self, handleAudioPlayerTimedMetadataReceived)
          player.event.receiveCommonMetadata.addListener(self, handleAudioPlayerCommonMetadataReceived)
-@@ -107,9 +120,35 @@
+@@ -45,6 +63,7 @@
+     }
+
+     deinit {
++        NotificationCenter.default.removeObserver(self)
+         reset(resolve: { _ in }, reject: { _, _, _  in })
+     }
+
+@@ -107,9 +126,65 @@
          EventEmitter.shared.emit(event: event, body: body)
      }
 
@@ -529,15 +609,45 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
 +
 +    public func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
 +        if !call.hasEnded || hasCall { pauseForCall() }
++        else { checkCallResume() }
++    }
++
++    private var headphonesConnected: Bool {
++        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
++            [.headphones, .bluetoothA2DP, .bluetoothLE, .usbAudio].contains($0.portType)
++        }
++    }
++
++    @objc private func routeChangedAfterCall(_ note: Notification) {
++        DispatchQueue.main.async { [weak self] in self?.checkCallResume() }
++    }
++
++    private func checkCallResume() {
++        guard resumePending, !hasCall else { return }
++        resumeWork?.cancel()
++        let work = DispatchWorkItem { [weak self] in
++            guard let self = self, self.resumePending, !self.hasCall,
++                  !self.needsHeadphones || self.headphonesConnected else { return }
++            self.resumePending = false
++            self.emit(event: EventType.RemoteDuck, body: ["paused": false, "callResumeReady": true])
++        }
++        resumeWork = work
++        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
 +    }
 +
 +    private func pauseForCall() {
++        let interrupted = player.playerState == .playing
++        if interrupted && !resumePending {
++            needsHeadphones = headphonesConnected || AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
++            resumePending = true
++        }
++        resumeWork?.cancel()
 +        player.pause()
 +        outgoing?.pause()
 +        finishFade()
 +        standby?.stop()
 +        standby = nil
-+        emit(event: EventType.RemoteDuck, body: ["paused": true, "phoneCall": true])
++        emit(event: EventType.RemoteDuck, body: ["paused": true, "phoneCall": true, "interruptedPlayback": interrupted])
 +    }
 +
      // MARK: - AudioSessionControllerDelegate
@@ -550,7 +660,7 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
          switch type {
          case .began:
              // Interruption began, take appropriate actions (save state, update user interface)
-@@ -389,6 +428,127 @@
+@@ -389,6 +464,127 @@
          resolve(index)
      }
 
@@ -678,43 +788,46 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
      @objc(load:resolver:rejecter:)
      public func load(
          trackDict: [String: Any],
-@@ -402,6 +562,9 @@
+@@ -402,6 +598,10 @@
              return
          }
 
 +        cancelPreparation()
 +        finishFade()
 +        if hasCall { pauseForCall() }
++        resumePending = false
          player.load(item: track)
          resolve(player.currentIndex)
      }
-@@ -519,6 +682,8 @@
+@@ -519,6 +719,9 @@
      public func reset(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
 +        cancelPreparation()
 +        finishFade()
++        resumePending = false
          player.stop()
          player.clear()
          resolve(NSNull())
-@@ -527,7 +692,7 @@
+@@ -527,7 +730,7 @@
      @objc(play:rejecter:)
      public func play(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 -        player.play()
-+        if hasCall { pauseForCall() } else { player.play() }
++        if hasCall { pauseForCall() } else { resumePending = false; player.play() }
          resolve(NSNull())
      }
 
-@@ -535,6 +700,7 @@
+@@ -535,6 +738,8 @@
      public func pause(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
++        resumePending = false
 +        finishFade()
          player.pause()
          resolve(NSNull())
      }
-@@ -542,7 +708,7 @@
+@@ -542,7 +747,7 @@
      @objc(setPlayWhenReady:resolver:rejecter:)
      public func setPlayWhenReady(playWhenReady: Bool, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
@@ -723,16 +836,17 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
          resolve(NSNull())
      }
 
-@@ -556,6 +722,8 @@
+@@ -556,6 +761,9 @@
      public func stop(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
 +        cancelPreparation()
 +        finishFade()
++        resumePending = false
          player.stop()
          resolve(NSNull())
      }
-@@ -564,6 +732,7 @@
+@@ -564,6 +772,7 @@
      public func seekTo(time: Double, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
@@ -740,7 +854,7 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
          player.seek(to: time)
          resolve(NSNull())
      }
-@@ -572,6 +741,7 @@
+@@ -572,6 +781,7 @@
      public func seekBy(offset: Double, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
@@ -748,7 +862,7 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
          player.seek(by: offset)
          resolve(NSNull())
      }
-@@ -602,7 +772,8 @@
+@@ -602,7 +812,8 @@
      public func setVolume(level: Float, resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 
@@ -758,7 +872,7 @@ diff --git a/node_modules/react-native-track-player/ios/RNTrackPlayer/RNTrackPla
          resolve(NSNull())
      }
 
-@@ -610,7 +781,7 @@
+@@ -610,7 +821,7 @@
      public func getVolume(resolve: RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
          if (rejectWhenNotInitialized(reject: reject)) { return }
 

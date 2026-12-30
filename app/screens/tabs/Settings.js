@@ -55,6 +55,11 @@ const Settings = ({ navigation }) => {
 
 			<View style={settingStyles.optionsContainer(theme)}>
 				<ButtonMenu
+					title={t("yearReview.title")}
+					icon="bar-chart"
+					onPress={() => navigation.navigate('YearReview')}
+				/>
+				<ButtonMenu
 					title={t("Home")}
 					icon="home"
 					onPress={() => navigation.navigate('Settings/Home')}

@@ -121,11 +121,26 @@ export const isCallActive = async () => {
 }
 
 // A native call pause also revokes play requests waiting on storage or recovery.
-export const onCallPause = () => {
+let interruptedLoad = null
+
+export const onCallPause = interrupted => {
+	if (interrupted && isConnected) interruptedLoad = loadToken
 	wantsPlayback = false
 }
 
+export const hasPendingCallResume = () => interruptedLoad !== null
+
+export const resumeAfterCall = async () => {
+	if (!isConnected || interruptedLoad !== loadToken) return
+	const token = interruptedLoad
+	if (await isCallActive() || interruptedLoad !== token || token !== loadToken || !isConnected) return
+	interruptedLoad = null
+	wantsPlayback = true
+	await TrackPlayer.play()
+}
+
 const pauseSong = async () => {
+	interruptedLoad = null
 	wantsPlayback = false
 	await TrackPlayer.pause()
 }
@@ -137,7 +152,10 @@ const resumeSong = async () => {
 		if (token === loadToken) wantsPlayback = false
 		return
 	}
-	if (wantsPlayback && token === loadToken) await TrackPlayer.play()
+	if (wantsPlayback && token === loadToken) {
+		interruptedLoad = null
+		await TrackPlayer.play()
+	}
 }
 
 const stopSong = async () => {
@@ -238,6 +256,7 @@ let staged = null
 let sequence = 0
 
 const invalidateLoad = () => {
+	interruptedLoad = null
 	staged = null
 	activeId = null
 	localTrack = null

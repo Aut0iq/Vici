@@ -298,3 +298,50 @@ test('ordinary short audio interruptions still resume playback', async () => {
 	assert.deepEqual(volumes, [0.5, 0.8])
 	assert.equal(plays.length, 1)
 })
+
+test('only the call end with a suitable audio route resumes an interrupted track, once in place', async () => {
+	const { start, handlers, plays, loads, seeks, device, headphones, globals } = await setupService()
+	await start()
+	globals.song = { queue: [track], index: 0, isInit: true, isSongLoad: true }
+	device.inCall = true
+	await handlers.RemoteDuck({ paused: true, phoneCall: true, interruptedPlayback: true })
+	await handlers.RemoteDuck({ paused: true, phoneCall: true, interruptedPlayback: false })
+	await handlers.RemotePlay()
+	await handlers.RemoteDuck({ paused: false, callResumeReady: true })
+	device.inCall = false
+	await handlers.RemoteDuck({ paused: false })
+	await headphones.resumeOnConnect('bluetooth')
+	assert.equal(plays.length, 1)
+	await handlers.RemoteDuck({ paused: false, callResumeReady: true })
+	await handlers.RemoteDuck({ paused: false, callResumeReady: true })
+	assert.equal(plays.length, 2)
+	assert.equal(loads.length, 1)
+	assert.deepEqual(seeks, [])
+})
+
+test('paused music, manual pause, stop or a new load cannot be resumed by a late call event', async () => {
+	for (const action of ['paused', 'pause', 'stop', 'load']) {
+		const { start, handlers, plays } = await setupService()
+		if (action !== 'paused') await start()
+		await handlers.RemoteDuck({ paused: true, phoneCall: true, interruptedPlayback: action !== 'paused' })
+		if (action === 'pause') await handlers.RemotePause()
+		if (action === 'stop') await handlers.RemoteStop()
+		if (action === 'load') await start()
+		const before = plays.length
+		await handlers.RemoteDuck({ paused: false, callResumeReady: true })
+		assert.equal(plays.length, before, action)
+	}
+})
+
+test('pause during the final call check wins over a delayed resume', async () => {
+	const { start, handlers, plays, player } = await setupService()
+	await start()
+	await handlers.RemoteDuck({ paused: true, phoneCall: true, interruptedPlayback: true })
+	let answer
+	player.isCallActive = () => new Promise(resolve => { answer = resolve })
+	const pending = handlers.RemoteDuck({ paused: false, callResumeReady: true })
+	await handlers.RemotePause()
+	answer(false)
+	await pending
+	assert.equal(plays.length, 1)
+})

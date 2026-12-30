@@ -2,7 +2,7 @@ import TrackPlayer, { Event, State } from "react-native-track-player"
 
 import Player from "~/utils/player"
 import { downloadNextSong } from "~/utils/player"
-import { acceptCrossfade, onCallPause, refreshCrossfade, recoverLocalTrack } from "~/utils/player/playerLocal"
+import { acceptCrossfade, onCallPause, resumeAfterCall, refreshCrossfade, recoverLocalTrack } from "~/utils/player/playerLocal"
 import { songReducer } from "~/contexts/song"
 import logger from "~/utils/logger"
 import { onTrackStart, onPlayingChange, onTrackEnd } from "~/services/scrobbler"
@@ -42,7 +42,10 @@ module.exports = async () => {
 		logger.info('Playback', `Paused from the notification, lock screen or headset: ${trackName()}`)
 		Player.pauseSong()
 	})
-	on(Event.RemoteStop, () => logger.info('Playback', `Stop from the notification or headset: ${trackName()}`))
+	on(Event.RemoteStop, () => {
+		logger.info('Playback', `Stop from the notification or headset: ${trackName()}`)
+		return Player.stopSong()
+	})
 	on(Event.RemoteNext, () => Player.nextSong(global.config, global.song, songDispatch))
 	on(Event.RemotePrevious, () => Player.previousSong(global.config, global.song, songDispatch))
 	on(Event.RemoteSeek, (event) => Player.setPosition(event.position))
@@ -50,9 +53,13 @@ module.exports = async () => {
 		const generation = ++focusGeneration
 		clearTimeout(pauseTimer)
 		pauseTimer = null
+		if (event.callResumeReady) {
+			await resumeAfterCall().catch(error => logger.warn('Playback', error.message))
+			return
+		}
 		if (event.phoneCall) {
-			// The native player already paused both tracks. Cancel any pending resume.
-			onCallPause()
+			// A generic focus gain may arrive before the call or route change ends.
+			onCallPause(event.interruptedPlayback)
 			shouldPlay = false
 			if (ducked) {
 				ducked = false

@@ -7,7 +7,7 @@ import { defaultSong, songReducer } from '~/contexts/song'
 import { initCacheSong, loadServerAliases, resolveFolderCache } from '~/utils/cache'
 import logger from '~/utils/logger'
 import Player, { loadSong } from '~/utils/player'
-import { isCallActive } from '~/utils/player/playerLocal'
+import { hasPendingCallResume, isCallActive } from '~/utils/player/playerLocal'
 import State from '~/utils/playerState'
 import { withClientName } from '~/utils/url'
 
@@ -80,7 +80,7 @@ export const resumeOnConnect = async (reason) => {
 	lastResume = Date.now()
 	global.viciAutoPlayChecked = true
 	try {
-		if (await isCallActive() || !await prepare()) return
+		if (hasPendingCallResume() || await isCallActive() || !await prepare()) return
 		const song = global.song
 		if (!song?.queue?.length || song.state === State.Playing) return
 		logger.info('Headphones', `Headphones connected (${reason}), resuming`)

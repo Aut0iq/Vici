@@ -18,6 +18,7 @@ import mainStyles from '~/styles/main'
 import { urlCover } from '~/utils/url'
 import { NowPlayingBackground } from '~/components/player/AmbientBackground'
 import GlassView from '~/components/GlassView'
+import { ReviewBanner } from '~/components/ReviewCover'
 import OfflineToggle from '~/components/OfflineToggle'
 import ImageError from '~/components/ImageError'
 import Player from '~/utils/player'
@@ -180,6 +181,7 @@ const Home = () => {
 				</View>
 			</View>
 			{config?.url ? <ContinueCard onRandom={clickRandomSong} /> : null}
+			<ReviewBanner onPress={() => navigation.navigate('YearReview')} />
 			{config?.url && settings?.homeOrderV2?.map((value, index) =>
 				<HorizontalList key={index} refresh={refresh}{...value} />
 			)}

@@ -24,6 +24,7 @@ import AlbumExplorer from '~/screens/Explorer/AlbumExplorer'
 import ArtistExplorer from '~/screens/Explorer/ArtistExplorer'
 import SongExplorer from '~/screens/Explorer/SongExplorer'
 import FreshReleases from '~/screens/FreshReleases'
+import YearReview from '~/screens/YearReview'
 import Info from '~/screens/Info'
 import ShowAll from '~/screens/ShowAll'
 
@@ -63,6 +64,7 @@ const bg = Object.fromEntries(Object.entries({
 	EditPlaylist,
 	Favorited,
 	FreshReleases,
+	YearReview,
 	Genre,
 	GenreAlbum,
 	GenreSong,
@@ -117,6 +119,7 @@ export const HomeStack = () => {
 			<Stack.Screen name="Home" component={tab.Home} />
 			<Stack.Screen name="ShowAll" component={bg.ShowAll} />
 			<Stack.Screen name="FreshReleases" component={bg.FreshReleases} />
+			<Stack.Screen name="YearReview" component={bg.YearReview} />
 			<Stack.Screen name="UpdateRadio" component={bg.UpdateRadio} />
 			<Stack.Screen name="Album" component={bg.Album} />
 			<Stack.Screen name="Artist" component={bg.Artist} />
@@ -237,6 +240,7 @@ export const SettingsStack = () => {
 			}}
 		>
 			<Stack.Screen name="Settings" component={tab.Settings} />
+			<Stack.Screen name="YearReview" component={bg.YearReview} />
 			<Stack.Screen name="Connect" component={bg.Connect} />
 			<Stack.Screen name="Settings/AddServer" component={bg.AddServer} />
 			<Stack.Screen name="Settings/Home" component={bg.HomeSettings} />

@@ -11,6 +11,7 @@ import logger from '~/utils/logger'
 import reportState from '~/utils/reportState'
 import { useSettings } from '~/contexts/settings'
 import { useOfflineMode } from '~/contexts/config'
+import { trackLevel } from '~/utils/loudness'
 import { crossfadeTarget } from '~/utils/crossfade'
 import { neighborTracks } from '~/utils/tools'
 
@@ -31,6 +32,11 @@ const convertState = (state) => {
 }
 
 const TRANSIENT_STATES = [State.Loading, State.Buffering, State.Ready]
+
+const setNormalization = enabled => {
+	const bridge = NativeModules?.TrackPlayerModule
+	if (bridge?.setNormalization) return bridge.setNormalization(enabled !== false).catch(() => {})
+}
 
 const initPlayer = async (songDispatch) => {
 	global.songDispatch = songDispatch
@@ -79,6 +85,7 @@ const initPlayer = async (songDispatch) => {
 		progressUpdateEventInterval: 5,
 		icon: require('~/../assets/icon.png')
 	})
+	await setNormalization(global.normalizeVolume)
 	const activeTrack = await TrackPlayer.getActiveTrack()
 	if (activeTrack && !activeId && global.config) rememberSource(activeTrack, global.config, loadToken)
 	if (song) songDispatch({ type: 'restore', song: song, isSongLoad: activeTrack != null })
@@ -88,7 +95,10 @@ const initPlayer = async (songDispatch) => {
 }
 
 const useEvent = (song, songDispatch, _nextSong) => {
-	const { crossfadeSeconds, repeatQueue } = useSettings()
+	const { crossfadeSeconds, repeatQueue, normalizeVolume } = useSettings()
+	useEffect(() => {
+		setNormalization(normalizeVolume)
+	}, [normalizeVolume])
 	const offline = useOfflineMode()
 	useEffect(() => {
 		refreshCrossfade(crossfadeSeconds, repeatQueue)
@@ -227,9 +237,12 @@ const downloadNextSong = async (queue, currentIndex) => {
 
 const convertToTrack = async (track, config) => {
 	const local = await playablePath(track.id, global.streamFormat)
+	const { gain, dynamic } = trackLevel(track)
 	const offline = global.offlineMode || config.offline
 	return {
 		...track,
+		viciGain: gain,
+		viciDynamic: dynamic,
 		id: track.id,
 		url: local || (offline ? getPathSong(track.id, global.streamFormat)
 			: urlStream(config, track.id, global.streamFormat, global.maxBitRate)),

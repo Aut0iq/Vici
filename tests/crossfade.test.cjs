@@ -19,7 +19,7 @@ class AudioStub extends EventTarget {
 	emit(type) { this.dispatchEvent(new Event(type)) }
 }
 
-const setup = async seconds => {
+const setup = async (seconds, tags = []) => {
 	const elements = [new AudioStub(), new AudioStub()]
 	const gains = new Map(elements.map(element => [element, {
 		setValueAtTime(value) { this.value = value },
@@ -27,12 +27,18 @@ const setup = async seconds => {
 		cancelScheduledValues() { this.curve = null },
 	}]))
 	const context = { currentTime: 30, state: 'running' }
-	const queue = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+	const levels = new Map(elements.map(element => [element, { param: {
+		setValueAtTime(value) { this.value = value },
+		cancelScheduledValues() {},
+		setTargetAtTime(value) { this.value = value },
+	} }]))
+	const queue = ['a', 'b', 'c'].map((id, i) => ({ id, replayGain: tags[i] }))
 	const globals = { config: {}, crossfadeSeconds: seconds, song: { queue, index: 0 } }
 	const actions = []
 	const dispatch = action => actions.push(action)
 	const modules = {
-		'react': {},
+		'react': { useEffect: fn => fn() },
+		'~/contexts/settings': { useSettings: () => ({ normalizeVolume: globals.normalizeVolume }) },
 		'@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
 		'~/services/serviceWorkerRegistration': {},
 		'./url': { urlStream: (_, id) => id, urlCover: () => 'cover' },
@@ -42,7 +48,7 @@ const setup = async seconds => {
 		'~/utils/reportState': () => {},
 		'~/utils/playerState': {},
 		'~/utils/logger': {},
-		'~/utils/audioGraph': { audioElements: () => elements, getGraph: () => ({ context, gains }), resumeGraph() {} },
+		'~/utils/audioGraph': { audioElements: () => elements, getGraph: () => ({ context, gains, levels }), resumeGraph() {} },
 	}
 	const load = name => {
 		const { code } = transformFileSync(path.resolve(__dirname, '../app/utils', name), {
@@ -53,12 +59,13 @@ const setup = async seconds => {
 			exports, key => modules[key], globals, { mediaSession: { setActionHandler() {} } }, class {}, () => {})
 		return exports
 	}
+	modules['~/utils/loudness'] = load('loudness.js')
 	modules['~/utils/crossfade'] = load('crossfade.js')
 	const player = load('player.web.js')
 	await player.initPlayer(dispatch)
 	await player.playSong(globals.config, dispatch, queue, 0)
 	await player.setVolume(0.35)
-	return { elements, gains, player, globals, actions }
+	return { elements, gains, levels, player, globals, actions }
 }
 
 for (const seconds of [1, 3, 5]) {
@@ -109,4 +116,39 @@ test('web keeps the current track at full gain if the next is not buffered', asy
 	await player.setPosition(5)
 	assert.equal(next.src, '')
 	assert.equal(old.currentTime, 5)
+})
+
+test('web applies independent track gains before the crossfade and preserves the volume slider', async () => {
+	const { elements: [old, next], levels, player } = await setup(3, [{ trackGain: -9 }, { trackGain: -4 }])
+	assert.equal(levels.get(old).param.value, 10 ** (-9 / 20))
+	old.currentTime = 57
+	old.emit('timeupdate')
+	await Promise.resolve()
+	assert.equal(levels.get(next).param.value, 10 ** (-4 / 20))
+	await player.setVolume(0.2)
+	assert.equal(old.volume, 0.2)
+	assert.equal(next.volume, 0.2)
+	old.emit('ended')
+	assert.equal(levels.get(next).param.value, 10 ** (-4 / 20))
+	assert.equal(player.getVolume(), 0.2)
+	await player.pauseSong()
+})
+
+test('changing normalization updates both decks without restarting the current fade', async () => {
+	const { elements: [old, next], levels, globals, gains, player } = await setup(3, [{ trackGain: -7 }, { trackGain: -3 }])
+	old.currentTime = 57
+	old.emit('timeupdate')
+	await Promise.resolve()
+	const curve = gains.get(next).curve
+	globals.normalizeVolume = false
+	player.useEvent()
+	assert.equal(levels.get(old).param.value, 1)
+	assert.equal(levels.get(next).param.value, 1)
+	globals.normalizeVolume = true
+	player.useEvent()
+	assert.equal(levels.get(old).param.value, 10 ** (-7 / 20))
+	assert.equal(levels.get(next).param.value, 10 ** (-3 / 20))
+	assert.equal(gains.get(next).curve, curve)
+	assert.equal(player.getVolume(), 0.35)
+	await player.pauseSong()
 })

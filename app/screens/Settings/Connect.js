@@ -9,6 +9,8 @@ import Icon from 'react-native-vector-icons/FontAwesome'
 import { useConfig, useSetConfig } from '~/contexts/config'
 import { confirmAlert } from '~/utils/alert'
 import { getApi } from '~/utils/api'
+import { disableAnnual } from '~/services/annualReviews'
+import { reviewScope } from '~/utils/reviewArchive'
 import { useSettings, useSetSettings, demoServers } from '~/contexts/settings'
 import { useSongDispatch } from '~/contexts/song'
 import { useTheme } from '~/contexts/theme'
@@ -154,7 +156,13 @@ const Connect = ({ navigation }) => {
 							confirmAlert(
 								t('settings.connect.Alert Delete Title'),
 								t('settings.connect.Alert Delete Message'),
-								() => {
+								async () => {
+									try {
+										await disableAnnual(reviewScope(serverOption))
+									} catch {
+										setError(t('yearReview.storageFailed'))
+										return
+									}
 									setSettings({ ...settings, servers: settings.servers.filter((server, index) => index !== serverOption.index) })
 									setServerOption(null)
 								})

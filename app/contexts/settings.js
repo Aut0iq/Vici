@@ -122,6 +122,7 @@ export const defaultSettings = {
 	playOnHeadphonesConnect: false,
 	maxBitRate: 0,
 	playSeedFirst: false,
+	normalizeVolume: true,
 	crossfadeSeconds: 0,
 	repeatQueue: true,
 	reversePlaylist: false,
@@ -319,6 +320,10 @@ const useGlobalSettings = (settings) => {
 	React.useEffect(() => {
 		global.saveQueue = settings.saveQueue
 	}, [settings.saveQueue])
+
+	React.useEffect(() => {
+		global.normalizeVolume = settings.normalizeVolume
+	}, [settings.normalizeVolume])
 
 	React.useEffect(() => {
 		global.crossfadeSeconds = settings.crossfadeSeconds

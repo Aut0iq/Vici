@@ -89,7 +89,7 @@ module.exports = async () => {
 			savedVolume = volume
 			ducked = true
 		}
-		TrackPlayer.setVolume(0.5)
+		TrackPlayer.setVolume(savedVolume * 0.5)
 		shouldPlay = true
 		pauseTimer = setTimeout(() => {
 			pauseTimer = null

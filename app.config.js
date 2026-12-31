@@ -63,6 +63,7 @@ module.exports = ({ config }) => {
 				baseUrl: process.env.PLATFORM === "web" ? "./" : undefined
 			},
 			plugins: [
+				"expo-secure-store",
 				[
 					"expo-build-properties",
 					{

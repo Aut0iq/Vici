@@ -60,6 +60,7 @@ const setup = async ({ mounted = true, exists = true } = {}) => {
 		}, globals)
 		return module.exports
 	}
+	modules['~/utils/loudness'] = load('loudness.js')
 	modules['~/utils/crossfade'] = load('crossfade.js')
 	modules['~/utils/url'] = load('url.js')
 	const cache = modules['~/utils/cache'] = load('cache.native.js')
@@ -257,7 +258,7 @@ test('call cancels pending duck and restores volume without auto-resume', async 
 	await handlers.RemoteDuck({ paused: true })
 	await handlers.RemoteDuck({ paused: true, phoneCall: true })
 	await handlers.RemoteDuck({ paused: false })
-	assert.deepEqual(volumes, [0.5, 0.8])
+	assert.deepEqual(volumes, [0.4, 0.8])
 	assert.equal(plays.length, 0)
 })
 
@@ -295,7 +296,7 @@ test('ordinary short audio interruptions still resume playback', async () => {
 	await handlers.RemoteDuck({ paused: true })
 	await handlers.RemoteDuck({ paused: false })
 	await new Promise(resolve => setImmediate(resolve))
-	assert.deepEqual(volumes, [0.5, 0.8])
+	assert.deepEqual(volumes, [0.4, 0.8])
 	assert.equal(plays.length, 1)
 })
 
@@ -344,4 +345,29 @@ test('pause during the final call check wins over a delayed resume', async () =>
 	answer(false)
 	await pending
 	assert.equal(plays.length, 1)
+})
+
+test('native track level follows the deck across crossfade, downloads and SD recovery', async () => {
+	const { local, loads, transitions, globals, recoverLocalTrack, refreshCrossfade } = await setup()
+	const queue = [{ ...track, replayGain: { trackGain: -6 } }, { id: 'song-2', replayGain: { trackGain: -12 } }]
+	globals.song = { index: 0, queue, actionEndOfSong: 'next', songInfo: queue[0] }
+	await local.loadSong(config, queue, 0)
+	await refreshCrossfade(3)
+	assert.equal(loads[0].url, uri)
+	assert.equal(loads[0].viciGain, 10 ** (-6 / 20))
+	assert.equal(loads[0].viciDynamic, false)
+	assert.equal(transitions[0].item.viciGain, 10 ** (-12 / 20))
+	assert.equal(await recoverLocalTrack(), true)
+	assert.equal(loads[1].viciGain, loads[0].viciGain)
+	assert.match(loads[1].url, /^https:/)
+	await local.loadSong(config, [track], 0)
+	assert.equal(loads.at(-1).viciDynamic, true)
+})
+
+test('temporary audio focus loss never unmutes a muted player', async () => {
+	const { player, handlers, volumes } = await setupService()
+	player.getVolume = async () => 0
+	await handlers.RemoteDuck({ paused: true })
+	await handlers.RemoteDuck({ paused: false })
+	assert.deepEqual(volumes, [0, 0])
 })

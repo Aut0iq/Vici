@@ -68,6 +68,7 @@ const prepare = async () => {
 	global.cacheNextSong = settings.cacheNextSong
 	global.saveQueue = settings.saveQueue
 	global.repeatQueue = settings.repeatQueue
+	global.normalizeVolume = settings.normalizeVolume
 	global.crossfadeSeconds = settings.crossfadeSeconds
 	await initCacheSong().catch((error) => logger.warn('Headphones', `Cache setup failed: ${error?.message || error}`))
 	global.song = { ...defaultSong }

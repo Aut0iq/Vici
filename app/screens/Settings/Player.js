@@ -91,6 +91,17 @@ const PlayerSettings = () => {
 				</View>
 				<Text style={settingStyles.description(theme)}>{t('settings.player.Play on connect Description')}</Text>
 
+				<View style={[settingStyles.optionsContainer(theme), { marginBottom: 5 }]}>
+					<ButtonSwitch
+						title={t('settings.player.Normalize')}
+						icon="volume-up"
+						value={settings.normalizeVolume}
+						onPress={() => setSettings({ ...settings, normalizeVolume: !settings.normalizeVolume })}
+						isLast
+					/>
+				</View>
+				<Text style={settingStyles.description(theme)}>{t('settings.player.Normalize Description')}</Text>
+
 				<Text style={settingStyles.titleContainer(theme)}>{t('settings.player.Crossfade')}</Text>
 				<View style={[settingStyles.optionsContainer(theme), { marginBottom: 5 }]}>
 					{CROSSFADE_OPTIONS.map(seconds => (

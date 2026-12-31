@@ -50,9 +50,10 @@ export const createReview = (year, server) => {
 	const counts = { tracks: new Map(), artists: new Map(), albums: new Map(), genres: new Map(),
 		decades: new Map(), formats: new Map(), clients: new Map(), lifetime: new Map() }
 	const days = new Map()
-	// ListenBrainz pages are newest first. Only the current day's track counts are needed.
+	// Both history APIs return events newest first. Only the current day's track counts are needed.
 	const daily = new Map()
 	let currentDay, mostInOneDay
+	const unnamed = new Map()
 	const months = Array.from({ length: 12 }, () => ({ count: 0, artists: new Map() }))
 	const hours = buckets(24)
 	const weekdays = buckets(7)
@@ -78,7 +79,8 @@ export const createReview = (year, server) => {
 		const month = months[date.getMonth()]
 		month.count++
 		increment(month.artists, artist)
-		increment(counts.tracks, title, artist, id)
+		if (!title && item.id) increment(unnamed, item.id)
+		else increment(counts.tracks, title, artist, id)
 		increment(counts.artists, artist)
 		if (!server && title) {
 			if (currentDay !== day) {
@@ -116,7 +118,7 @@ export const createReview = (year, server) => {
 			}
 		}
 		let singles = 0
-		for (const track of counts.tracks.values()) {
+		for (const track of [...counts.tracks.values(), ...unnamed.values()]) {
 			repeats += track.count - 1
 			if (track.count === 1) singles++
 		}
@@ -132,7 +134,7 @@ export const createReview = (year, server) => {
 		}
 		return {
 			year, server, total, duration, timed, favorites, undated, first, last, longest,
-			tracks: counts.tracks.size, artists: counts.artists.size, albums: counts.albums.size,
+			tracks: counts.tracks.size + unnamed.size, artists: counts.artists.size, albums: counts.albums.size,
 			genres: counts.genres.size, repeats, rankings, hours, weekdays, active: days.size,
 			bestStreak, recordDay, record, singles, mostInOneDay, constant,
 			months: months.map(month => ({ count: month.count, artist: top(month.artists)[0] })),

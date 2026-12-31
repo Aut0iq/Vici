@@ -1,5 +1,5 @@
 import React from 'react'
-import { View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Share, Platform, Keyboard } from 'react-native'
+import { View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Share, Platform, Keyboard, Switch } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Icon from 'react-native-vector-icons/FontAwesome'
@@ -9,7 +9,9 @@ import { ReviewCover } from '~/components/ReviewCover'
 import { useConfig } from '~/contexts/config'
 import { useSettings } from '~/contexts/settings'
 import { getUrl } from '~/utils/api'
-import { loadReview } from '~/utils/yearSources'
+import { loadNavidromeReview, loadReview } from '~/utils/yearSources'
+import { reviewScope, reviewYear } from '~/utils/reviewArchive'
+import { disableAnnual, enableAnnual, getReview, isAnnual, readPassword, saveReview, subscribeReviews } from '~/services/annualReviews'
 import mainStyles from '~/styles/main'
 
 const gold = '#ffcb79'
@@ -125,7 +127,7 @@ const Results = ({ data }) => {
 	const unit = t(data.server ? 'lastPlays' : 'total')
 	const share = async () => {
 		const message = [
-			'VICI  /  ' + t('title') + ' ' + data.year + '  ·  ' + (data.server ? 'Navidrome' : 'ListenBrainz'),
+			'VICI  /  ' + t('title') + ' ' + data.year + '  ·  ' + (data.server || data.source === 'navidrome' ? 'Navidrome' : 'ListenBrainz'),
 			unit + ' — ' + data.total,
 			t('active') + ' — ' + data.active,
 			t('artists') + ' — ' + data.artists,
@@ -194,42 +196,98 @@ const YearReview = ({ navigation }) => {
 	const config = useConfig()
 	const settings = useSettings()
 	const now = new Date().getFullYear()
-	const [year, setYear] = React.useState(now)
+	const [year, setYear] = React.useState(reviewYear)
 	const [user, setUser] = React.useState(settings.listenBrainzUser || '')
-	const [server, setServer] = React.useState(!user.trim() && Boolean(config?.query))
+	const [server, setServer] = React.useState(Boolean(config?.query) && (!user.trim() || config.type === 'navidrome'))
+	const [summary, setSummary] = React.useState(false)
+	const [password, setPassword] = React.useState('')
+	const [remember, setRemember] = React.useState(false)
+	const [enabled, setEnabled] = React.useState(false)
 	const [progress, setProgress] = React.useState(null)
 	const [error, setError] = React.useState('')
 	const [data, setData] = React.useState(null)
 	const task = React.useRef(null)
 	const busy = progress !== null
-	const blocked = config?.offline ? 'offline' : server && (!config?.query || !config?.url) ? 'connect' : ''
+	const exact = server && !summary
+	const scope = server ? (config?.username && !summary ? reviewScope(config) : null)
+		: user.trim() ? reviewScope(null, user) : null
+	const blocked = config?.offline ? 'offline' : server && (!config?.query || !config?.url || !config?.username) ? 'connect' : ''
 
 	React.useEffect(() => {
+		setPassword('')
+		setEnabled(false)
+		setRemember(false)
+		if (!exact || !scope || Platform.OS === 'web') return
+		let active = true
+		isAnnual(scope).then(value => {
+			if (active) setEnabled(value)
+		}).catch(() => { if (active) setError('storageFailed') })
+		return () => { active = false }
+	}, [scope, exact])
+
+	React.useEffect(() => {
+		let active = true
 		setError('')
 		setData(null)
 		setProgress(null)
+		if (scope) getReview(scope, year).then(saved => {
+			if (active && !task.current) setData(saved)
+		}).catch(() => { if (active) setError('storageFailed') })
+		const unsubscribe = subscribeReviews((key, saved) => {
+			if (key === scope && saved.year === year) setData(saved)
+		})
 		return () => {
+			active = false
+			unsubscribe()
 			task.current?.abort()
 			task.current = null
 		}
-	}, [year, user, server, config?.query, config?.url, config?.offline])
+	}, [year, scope, config?.offline, config?.query, config?.url, server, summary])
+
+	const forget = async () => {
+		try {
+			await disableAnnual(scope)
+			setRemember(false)
+			setEnabled(false)
+		} catch {
+			setError('storageFailed')
+		}
+	}
 
 	const collect = async () => {
 		Keyboard.dismiss()
 		task.current?.abort()
 		const controller = new AbortController()
+		const started = new Date()
 		task.current = controller
 		setError('')
-		setProgress(0)
-		setData(null)
+		setProgress({ n: 0 })
+		const progress = (n, done, total) => {
+			if (!controller.signal.aborted) setProgress({ n, done, total })
+		}
 		try {
-			const result = await loadReview({
-				year, user, signal: controller.signal, progress: setProgress,
-				serverUrl: server ? query => getUrl(config, 'search3', query) : null,
-			})
-			if (!controller.signal.aborted) setData(result)
+			const options = { year, signal: controller.signal, progress }
+			const secret = exact && enabled ? await readPassword(scope) : password
+			const result = exact
+				? await loadNavidromeReview({ ...options, config, password: secret })
+				: await loadReview({ ...options, user, serverUrl: server ? query => getUrl(config, 'search3', query) : null })
+			if (controller.signal.aborted) return
+			setData(result)
+			setPassword('')
+			try {
+				if (exact && remember && !enabled) {
+					await enableAnnual(scope, secret)
+					if (!controller.signal.aborted) setEnabled(true)
+				}
+				if (scope) await saveReview(scope, result, started)
+			} catch {
+				if (!controller.signal.aborted) setError('storageFailed')
+			}
 		} catch (e) {
-			if (!controller.signal.aborted) setError(['unknownUser', 'noProgress', 'rateLimit'].includes(e.message) ? e.message : 'unavailable')
+			if (controller.signal.aborted) return
+			const known = ['unknownUser', 'noProgress', 'rateLimit', 'loginFailed', 'historyUnsupported', 'historyChanged']
+			setError(known.includes(e.message) ? e.message : 'unavailable')
+			if (e.message === 'loginFailed' && enabled) await forget()
 		} finally {
 			if (controller === task.current) {
 				task.current = null
@@ -266,18 +324,43 @@ const YearReview = ({ navigation }) => {
 					</View>
 					{!server && <TextInput value={user} onChangeText={setUser} editable={!busy} autoCorrect={false} autoCapitalize="none"
 						accessibilityLabel={t('username')} placeholder={t('username')} placeholderTextColor="#bca6ae" style={s.input} />}
-					<Text style={s.note}>{t(server ? 'serverNote' : 'lbNote')}</Text>
+					{server && <View style={s.row}>
+						<Button style={s.grow} selected={!summary} disabled={busy} onPress={() => setSummary(false)} label={t('history')} />
+						<Button style={s.grow} selected={summary} disabled={busy} onPress={() => setSummary(true)} label={t('snapshot')} />
+					</View>}
+					<Text style={s.note}>{t(exact ? 'historyNote' : server ? 'serverNote' : 'lbNote')}</Text>
+					{exact && !!scope && <>
+						<Text style={s.action}>{config.username} · {config.url}</Text>
+						{!enabled && !blocked && <>
+							{!/^https:\/\//i.test(config.url) && <Text style={s.accent}>{t('httpWarning')}</Text>}
+							<TextInput secureTextEntry autoCapitalize="none" autoCorrect={false} value={password}
+								onChangeText={setPassword} editable={!busy} accessibilityLabel={t('password')}
+								placeholder={t('password')} placeholderTextColor="#bca6ae" style={s.input} />
+							{Platform.OS !== 'web' && <View style={s.row}>
+								<View style={s.grow}>
+									<Text style={s.action}>{t('eachYear')}</Text>
+									<Text style={s.note}>{t('remember')}</Text>
+								</View>
+								<Switch accessibilityLabel={t('eachYear')} disabled={busy} value={remember} onValueChange={setRemember} />
+							</View>}
+						</>}
+						{enabled && <Button disabled={busy} label={t('forget')} onPress={forget} />}
+						{(enabled || remember) && <Text style={s.note}>{t('annual')}</Text>}
+					</>}
+					{!server && user.trim() && user.trim() === settings.listenBrainzUser?.trim() ? <Text style={s.note}>{t('annual')}</Text> : null}
+					{!!data?.savedAt && <Text style={s.accent}>{t(data.complete ? 'savedYear' : 'savedPreview', { date: new Date(data.savedAt).toLocaleDateString() })}</Text>}
+					{data?.missing > 0 && <Text style={s.note}>{t('noMetadata', { n: data.missing })}</Text>}
 					{!!blocked && <Text style={s.accent}>{t(blocked)}</Text>}
 					{!!error && <Text accessibilityRole="alert" style={s.accent}>{t(error)}</Text>}
 					{busy ? <View style={s.row}>
 						<ActivityIndicator color={gold} />
-						<Text style={[s.note, s.grow]}>{t('progress', { n: progress })}</Text>
+						<Text style={[s.note, s.grow]}>{t(progress.total ? 'metadataProgress' : 'progress', progress)}</Text>
 						<Button onPress={() => task.current?.abort()} label={t('cancel')} />
-					</View> : <Button selected disabled={!!blocked || (!server && !user.trim())}
+					</View> : <Button selected disabled={!!blocked || (!server && !user.trim()) || (exact && !enabled && !password)}
 						onPress={collect} label={t(data ? 'refresh' : 'collect')} />}
 				</View>
 				{data?.undated > 0 && <Text style={s.note}>{t('missing', { n: data.undated })}</Text>}
-				{data && (data.total ? <Results data={data} /> : <Text style={s.action}>{t('empty')}</Text>)}
+				{data && (data.total ? <Results key={data.savedAt || 0} data={data} /> : <Text style={s.action}>{t('empty')}</Text>)}
 			</View>
 		</ScrollView>
 	)

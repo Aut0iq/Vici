@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import Icon from 'react-native-vector-icons/FontAwesome'
 
 import Text from '~/components/Text'
+import { reviewYear } from '~/utils/reviewArchive'
 
 const Record = React.memo(({ size }) => (
 	<View pointerEvents="none" style={[styles.record, { width: size, height: size, borderRadius: size / 2, right: -size * 0.21 }]}>
@@ -34,7 +35,7 @@ export const ReviewBanner = ({ onPress }) => {
 	return (
 		<Pressable accessibilityRole="button" onPress={onPress} style={styles.banner}>
 			<ReviewCover compact>
-				<Text style={styles.bannerTitle}>{t('yearReview.title')}  {new Date().getFullYear()}</Text>
+				<Text style={styles.bannerTitle}>{t('yearReview.title')}  {reviewYear()}</Text>
 				<Icon name="long-arrow-right" color="#ffdc97" size={19} />
 			</ReviewCover>
 		</Pressable>

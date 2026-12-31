@@ -34,6 +34,7 @@
     "expo-file-system": "~18.1.11",
     "expo-font": "~13.3.2",
     "expo-linear-gradient": "~14.1.5",
+    "expo-secure-store": "~14.2.4",
     "fast-xml-parser": "^5.3.3",
     "i18next": "^25.3.1",
     "md5": "^2.3.0",

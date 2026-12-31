@@ -11,6 +11,7 @@ import AppProvider from '~/contexts'
 import logger from '~/utils/logger'
 import installGlobalLogging from '~/utils/globalLogging'
 import Navigation from '~/components/Navigation'
+import { AnnualReviews } from '~/services/annualReviews'
 import { CodaProvider } from '~/contexts/coda'
 import CodaPicker from '~/components/CodaPicker'
 
@@ -44,6 +45,7 @@ const App = () => {
 			<SafeAreaProvider initialMetrics={initialWindowMetrics}>
 				{fontsLoaded || fontsError ? (
 					<CodaProvider>
+						<AnnualReviews />
 						<Navigation />
 						<CodaPicker />
 					</CodaProvider>

@@ -11,6 +11,8 @@ import State from '~/utils/playerState'
 import logger from '~/utils/logger'
 
 import { audioElements, getGraph, resumeGraph } from '~/utils/audioGraph'
+import { useSettings } from '~/contexts/settings'
+import { trackLevel, sampledGain } from '~/utils/loudness'
 import { crossfadeTarget } from '~/utils/crossfade'
 
 let active = null
@@ -18,6 +20,39 @@ let activeId = null
 let prepared = null
 let fading = null
 let timer = null
+let normalizeVolume = true
+
+// The normalization gain sits before each fade envelope, separate from the user's volume.
+const configureLevel = (element, track, smooth = false) => {
+	const graph = getGraph(normalizeVolume)
+	const level = graph?.levels.get(element)
+	if (!level) return
+	const { context } = graph
+	level.track = track
+	const { gain, dynamic } = trackLevel(track)
+	level.dynamic = normalizeVolume && dynamic
+	if (level.dynamic && !level.meter && context.createAnalyser) {
+		level.meter = context.createAnalyser()
+		level.meter.fftSize = 4096
+		level.samples = new Float32Array(level.meter.fftSize)
+		level.input.connect(level.meter)
+	}
+	level.scale = normalizeVolume ? gain : 1
+	level.param.cancelScheduledValues(0)
+	if (smooth) level.param.setTargetAtTime(level.scale, context.currentTime, 0.06)
+	else level.param.setValueAtTime(level.scale, context.currentTime)
+}
+
+const sampleLevel = element => {
+	const graph = getGraph(false)
+	const level = graph?.levels.get(element)
+	if (!level?.dynamic || !level.meter || element.paused || element.seeking || !element.volume) return
+	level.meter.getFloatTimeDomainData(level.samples)
+	const next = sampledGain(level.samples, element.volume, level.scale)
+	if (next === level.scale) return
+	level.scale = next
+	level.param.setTargetAtTime(next, graph.context.currentTime, 0.3)
+}
 
 const audio = () => active || audioElements()[0]
 
@@ -110,6 +145,7 @@ const checkTransition = dispatch => {
 	if (!prepared) {
 		const element = audioElements().find(item => item !== sound)
 		prepared = { element, id: target.track.id, seconds: target.seconds }
+		configureLevel(element, target.track)
 		element.preload = 'auto'
 		element.src = urlStream(global.config, target.track.id, global.streamFormat, global.maxBitRate)
 	}
@@ -149,7 +185,10 @@ export const initPlayer = async (songDispatch) => {
 		element.addEventListener('canplay', () => {
 			if (element === prepared?.element) checkTransition(songDispatch)
 		})
-		on('timeupdate', () => checkTransition(songDispatch))
+		on('timeupdate', () => {
+			sampleLevel(element)
+			checkTransition(songDispatch)
+		})
 		on('error', () => {
 			cancelTransition()
 			reportState(songDispatch, State.Error)
@@ -253,7 +292,18 @@ export const initPlayer = async (songDispatch) => {
 	})
 }
 
-export const useEvent = (_song, _songDispatch) => { }
+export const useEvent = () => {
+	const settings = useSettings()
+	React.useEffect(() => {
+		normalizeVolume = settings.normalizeVolume !== false
+		if (!activeId) return
+		for (const [element, level] of getGraph(normalizeVolume)?.levels || []) {
+			const track = level.track || (audio() === element ? global.song?.songInfo : null)
+			if (track) configureLevel(element, track, true)
+		}
+		resumeGraph()
+	}, [settings.normalizeVolume])
+}
 
 const useTime = () => {
 	const [time, setTime] = React.useState({
@@ -308,10 +358,11 @@ export const unloadSong = async () => { }
 const loadSong = async (config, queue, index) => {
 	cancelTransition()
 	if (global.crossfadeSeconds) getGraph()
-	resumeGraph()
 	const song = queue[index]
 	activeId = song.id
 	const sound = audio()
+	configureLevel(sound, song)
+	resumeGraph()
 
 	sound.src = urlStream(config, song.id, global.streamFormat, global.maxBitRate)
 	sound.play()
